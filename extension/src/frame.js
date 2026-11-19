@@ -308,7 +308,7 @@ function process(bitmap, wantOutput) {
   stats.frames++;
   stats.ms += spent;
   if (now - stats.lastStatus >= STATUS_EVERY_MS) writeStatus(now, tick.state, w, h, segmented);
-  return { mode: fx ? 'fx' : 'pass', out };
+  return { mode: fx ? 'fx' : 'pass', fast: lastHands.length > 0, out };
 }
 
 function writeStatus(now, state, w, h) {
@@ -356,7 +356,7 @@ function onMessage(event) {
     return;
   }
   event.source.postMessage(
-    { tag: TAG, type: 'result', id: data.id, mode: result.mode, bitmap: result.out },
+    { tag: TAG, type: 'result', id: data.id, mode: result.mode, fast: result.fast === true, bitmap: result.out },
     event.origin,
     result.out ? [result.out] : []);
 }

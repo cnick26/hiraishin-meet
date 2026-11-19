@@ -17,7 +17,8 @@
   const FRAME_ATTR = 'data-ddc-iframe';
   const TAG = 'ddc';
 
-  const ANALYSIS_GAP_MS = 60;     // cât de des pleacă o copie spre analiză, în repaus
+  const GAP_SLOW_MS = 110;        // în repaus, o copie pleacă spre analiză cam de 9 ori pe secundă
+  const GAP_FAST_MS = 45;         // cu o mână în cadru, mai des, ca gestul să fie prins sigur
   const RESULT_TIMEOUT_MS = 1500; // peste atât, cadrul prelucrat e socotit pierdut
   const LOAD_TIMEOUT_MS = 30000;  // cât aștept iframe-ul să-și încarce modelele
 
@@ -59,6 +60,7 @@
     state: 'none',   // none | loading | ready | failed
     enabled: true,
     mode: 'pass',    // pass | fx (cerut de iframe pentru cadrele următoare)
+    fast: false,     // iframe-ul vede o mână: analiza merge mai des
     pending: new Map(),
     seq: 0,
     loadTimer: 0,
@@ -106,6 +108,7 @@
       failLink();
     } else if (data.type === 'result') {
       if (data.mode === 'fx' || data.mode === 'pass') link.mode = data.mode;
+      link.fast = data.fast === true;
       const p = link.pending.get(data.id);
       if (p) {
         link.pending.delete(data.id);
@@ -231,7 +234,7 @@
           } else {
             // repaus: cadrul trece neatins; din când în când pleacă o copie la analiză
             const now = performance.now();
-            if (linked && !analysing && now - lastAnalysis >= ANALYSIS_GAP_MS) {
+            if (linked && !analysing && now - lastAnalysis >= (link.fast ? GAP_FAST_MS : GAP_SLOW_MS)) {
               lastAnalysis = now;
               analysing = true;
               createImageBitmap(frame)

@@ -17,12 +17,6 @@ export const MODELS = [
     size: 250177,
   },
   {
-    file: 'selfie_segmenter.tflite',
-    url: `${BASE_URL}/image_segmenter/selfie_segmenter/float16/1/selfie_segmenter.tflite`,
-    sha256: '191ac9529ae506ee0beefa6b2c945a172dab9d07d1e802a290a4e4038226658b',
-    size: 249537,
-  },
-  {
     file: 'blaze_face_short_range.tflite',
     url: `${BASE_URL}/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite`,
     sha256: 'b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f',

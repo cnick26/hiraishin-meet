@@ -6,6 +6,8 @@
 //   node test/e2e/run.mjs --url=<adresă>     aceeași probă pe o pagină reală (fără login, fără clicuri)
 //   --video=<fișier .mjpeg sau .y4m>         imaginea camerei false (altfel, modelul de test al Chromium)
 //   --shots=<folder>                         unde salvează cadrele (implicit test/e2e/.tmp/cadre)
+//   --other-sites                            pornește și comutatorul pentru alte site-uri (Zoom, Teams) și nu cere ca pagina să fie Meet
+//   --chrome                                 în Google Chrome instalat, nu în Chromium-ul Playwright
 //   --headed                                 cu fereastră
 //   --software                               desen pe procesor, fără placa video (lent; doar ca să vezi că nu se rupe)
 //   --chrome-arg=<flag>                      flag în plus pentru browser (se poate repeta)
@@ -33,6 +35,8 @@ const isLocal = targetUrl === LOCAL_URL;
 const video = opt('video') ? path.resolve(opt('video')) : null;
 const shotsDir = path.resolve(opt('shots') || path.join(tmpDir, 'cadre'));
 const headed = args.includes('--headed');
+const useChrome = args.includes('--chrome');
+const otherSites = args.includes('--other-sites');
 const extraArgs = args.filter((a) => a.startsWith('--chrome-arg=')).map((a) => a.slice(13));
 // fără fereastră, Chromium desenează pe procesor dacă nu i se cere placa video
 if (!args.includes('--software')) extraArgs.unshift('--enable-gpu');
@@ -52,7 +56,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Funcțiile de măsurare puse în pagină. Fără innerHTML: pagina are Trusted Types.
 const HELPERS = `(() => {
   if (window.__proba) return;
-  const video = document.createElement('video');
+  let video = document.createElement('video');
   video.muted = true; video.playsInline = true; video.autoplay = true;
   video.style.cssText = 'position:fixed;left:0;top:0;width:320px;height:180px;';
   (document.body || document.documentElement).appendChild(video);
@@ -69,6 +73,16 @@ const HELPERS = `(() => {
       video.srcObject = stream;
       await video.play();
       await new Promise((r) => video.requestVideoFrameCallback(r));
+      return P.info();
+    },
+    // ia în primire un <video> pe care pagina și l-a făcut singură din camera cerută de ea
+    adopt() {
+      const own = [...document.querySelectorAll('video')].find((v) => v !== video && v.srcObject
+        && v.srcObject.getVideoTracks && v.srcObject.getVideoTracks().length > 0 && v.videoWidth > 0);
+      if (!own) return null;
+      P.stream = own.srcObject;
+      video.remove();
+      video = own;
       return P.info();
     },
     info() {
@@ -159,18 +173,22 @@ async function main() {
   await mkdir(shotsDir, { recursive: true });
   const profile = path.join(tmpDir, `profil-${Date.now()}`);
   const launchArgs = [
-    `--disable-extensions-except=${extensionDir}`,
-    `--load-extension=${extensionDir}`,
     '--use-fake-device-for-media-stream',
     '--use-fake-ui-for-media-stream',
     ...extraArgs,
   ];
+  // Google Chrome nu mai primește --load-extension din linia de comandă (din versiunea 137):
+  // acolo extensia se încarcă prin protocolul de depanare, după pornire.
+  if (useChrome) launchArgs.push('--enable-unsafe-extension-debugging');
+  else launchArgs.push(`--disable-extensions-except=${extensionDir}`, `--load-extension=${extensionDir}`);
   if (video) launchArgs.push(`--use-file-for-fake-video-capture=${video}`);
 
   const context = await chromium.launchPersistentContext(profile, {
-    channel: 'chromium',
+    channel: useChrome ? 'chrome' : 'chromium',
     headless: !headed,
     args: launchArgs,
+    // Playwright pornește browserul cu extensiile oprite; aici avem nevoie de ele
+    ignoreDefaultArgs: ['--disable-extensions'],
     viewport: { width: 1000, height: 700 },
   });
   const consoleIssues = [];   // erori: pică proba
@@ -181,25 +199,41 @@ async function main() {
   try {
     const browserVersion = context.browser()?.version() ?? 'necunoscută';
     result.browser = browserVersion;
-    console.log(`browser: Chromium ${browserVersion}${headed ? '' : ' (fără fereastră)'}`);
+    console.log(`browser: ${useChrome ? 'Google Chrome' : 'Chromium'} ${browserVersion}${headed ? '' : ' (fără fereastră)'}`);
 
-    let sw = context.serviceWorkers()[0];
-    if (!sw) sw = await context.waitForEvent('serviceworker', { timeout: 15000 });
-    const extensionId = new URL(sw.url()).host;
-    const storageSet = (obj) => sw.evaluate((o) => chrome.storage.local.set(o), obj);
-    const storageGet = (key) => sw.evaluate((k) => chrome.storage.local.get(k).then((r) => r[k]), key);
-    await storageSet({ enabled: true, otherSites: false, debug: false });
-    check('extensia s-a încărcat, cu service worker', true, sw.url().replace(extensionId, '<id>'));
+    // identitatea extensiei: în Chromium o dă service worker-ul; în Chrome, încărcarea prin protocol
+    let extensionId;
+    let sw = null;
+    if (useChrome) {
+      const cdp = await context.browser().newBrowserCDPSession();
+      extensionId = (await cdp.send('Extensions.loadUnpacked', { path: extensionDir })).id;
+    } else {
+      sw = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker', { timeout: 15000 }));
+      extensionId = new URL(sw.url()).host;
+    }
+    // setările se citesc și se scriu dintr-o pagină a extensiei, ca din fereastra ei de comenzi
+    const control = await context.newPage();
+    await control.goto(`chrome-extension://${extensionId}/popup.html`);
+    const storageSet = (obj) => control.evaluate((o) => chrome.storage.local.set(o), obj);
+    const storageGet = (key) => control.evaluate((k) => chrome.storage.local.get(k).then((r) => r[k]), key);
+    await storageSet({ enabled: true, otherSites, debug: false });
+    const manifest = await control.evaluate(() => chrome.runtime.getManifest());
+    check('extensia s-a încărcat', manifest.name === 'Dispari din cadru', `„${manifest.name}” ${manifest.version}`);
+    control.on('console', (m) => { if (m.type() === 'error') consoleIssues.push(`[fereastra extensiei] ${m.text()}`); });
+    control.on('pageerror', (e) => consoleIssues.push(`[fereastra extensiei] ${e.message}`));
 
     context.on('request', (req) => {
       const u = req.url();
       let from = '';
       try { from = req.frame().url(); } catch {}
-      const ours = from.startsWith('chrome-extension://') || (req.serviceWorker() && true);
+      let worker = '';
+      try { worker = req.serviceWorker()?.url() ?? ''; } catch {}
+      // „ale noastre” = pornite din iframe-ul extensiei sau din service worker-ul ei, nu din pagina gazdă
+      const ours = from.startsWith('chrome-extension://') || worker.startsWith('chrome-extension://');
       const internal = u.startsWith('chrome-extension://') || u.startsWith('data:') || u.startsWith('blob:');
       if (ours && !internal) foreignRequests.push(u);
     });
-    sw.on('console', (m) => {
+    if (sw) sw.on('console', (m) => {
       if (m.type() === 'error') consoleIssues.push(`[service worker] ${m.text()}`);
       else if (m.type() === 'warning') consoleWarnings.push(`[service worker] ${m.text()}`);
     });
@@ -227,8 +261,12 @@ async function main() {
     console.log(`pagina: ${finalUrl}`);
     if (!isLocal) {
       const host = new URL(finalUrl).hostname;
-      check('pagina a rămas pe meet.google.com', host === 'meet.google.com', finalUrl);
-      if (host !== 'meet.google.com') throw new Error(`pagina a plecat pe ${host}; extensia nu rulează acolo`);
+      const wanted = new URL(targetUrl).hostname;
+      const stayed = otherSites
+        ? /(^|\.)zoom\.us$|^teams\.(microsoft\.com|live\.com|cloud\.microsoft)$/.test(host)
+        : host === 'meet.google.com';
+      check(otherSites ? 'pagina a rămas pe un site pe care rulează extensia' : 'pagina a rămas pe meet.google.com', stayed, finalUrl.slice(0, 120));
+      if (!stayed) throw new Error(`pagina a plecat de pe ${wanted} pe ${host}; extensia nu rulează acolo`);
       result.title = await page.title();
       const csp = await page.evaluate(async () => {
         const r = await fetch(location.href, { credentials: 'omit' }).catch(() => null);
@@ -238,14 +276,38 @@ async function main() {
       console.log(`titlu: ${result.title}`);
       console.log(`CSP-ul paginii: ${csp}`);
     }
+    // dacă pagina a cerut ea însăși camera, iframe-ul extensiei e deja pus
+    result.pageAskedCamera = await page.evaluate(() => !!document.querySelector('iframe[data-ddc-iframe]'));
+    // pe pagina reală, camera cerută de pagină rămâne a ei: proba nu o poate opri
+    const pageHoldsCamera = !isLocal && result.pageAskedCamera;
+    if (!isLocal) console.log(`pagina a cerut singură camera înainte de probă: ${result.pageAskedCamera ? 'da' : 'nu'}`);
     await page.evaluate(HELPERS);
     result.gpu = await page.evaluate(() => window.__proba.gpu());
     console.log(`placa video văzută de pagină: ${result.gpu}`);
 
     // 1. fluxul primit de pagină
-    let info;
+    let info = null;
+    let adopted = false;
     if (isLocal) {
       info = await page.evaluate(async () => window.__proba.attach(await window.__pageStreamPromise));
+    } else if (pageHoldsCamera) {
+      // aplicația de apel a cerut ea camera: măsor chiar imaginea pe care și-o arată ea
+      for (let i = 0; i < 20 && !info; i++) {
+        info = await page.evaluate(() => window.__proba.adopt());
+        if (!info) await sleep(500);
+      }
+      adopted = !!info;
+      check('cererea de cameră făcută de pagina însăși a trecut prin extensie', true,
+        'iframe-ul extensiei era pus înainte ca proba să ceară ceva');
+      if (adopted) {
+        console.log('      (pagina își arată camera într-un <video>; proba măsoară chiar acea imagine)');
+      } else {
+        console.log('      (pagina a cerut camera, dar nu o arată nicăieri; proba își cere un flux al ei, pe lângă al paginii)');
+        info = await page.evaluate(() => window.__proba.open({
+          audio: false,
+          video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
+        }));
+      }
     } else {
       info = await page.evaluate(() => window.__proba.open({
         audio: false,
@@ -253,6 +315,8 @@ async function main() {
       }));
     }
     result.stream = info;
+    result.adopted = adopted;
+    if (!isLocal) await page.screenshot({ path: path.join(shotsDir, '00-pagina.png') }).catch(() => {});
     check('pagina a primit un flux trecut prin extensie', info.isGenerator, info.kind);
     check('track-ul arată ca al camerei (nume și setări)', !!info.label && !!info.settings.deviceId,
       `„${path.basename(info.label)}”, ${info.settings.width}×${info.settings.height} la ${Math.round(info.settings.frameRate)} cadre/s`);
@@ -284,12 +348,12 @@ async function main() {
       while (Date.now() - tSync < 45000) {
         const s = await storageGet('status');
         if (s && !s.person) seenEmpty = true;
-        if (s && s.person && seenEmpty) break;
+        if (s && s.person && (seenEmpty || (pageHoldsCamera && s.coverage >= 98))) break;
         await sleep(250);
       }
       await sleep(2000);
       status = await storageGet('status');
-      console.log(`      (potrivit cu începutul videoului în ${((Date.now() - tSync) / 1000).toFixed(1)} s; om în cadru: ${status.person}, fundal învățat: ${status.coverage}%)`);
+      console.log(`      (potrivit cu videoul de probă în ${((Date.now() - tSync) / 1000).toFixed(1)} s; om în cadru: ${status.person}, fundal învățat: ${status.coverage}%)`);
     }
 
     // 3. repaus: cadrele curg neatinse
@@ -301,6 +365,7 @@ async function main() {
     result.statusIdle = status;
     console.log(`stare în repaus: ${JSON.stringify(status)}`);
     await saveShot(page, '01-repaus');
+    await control.screenshot({ path: path.join(shotsDir, '01-fereastra-extensiei.png') }).catch(() => {});
     const idleStats = await page.evaluate(() => window.__proba.stats());
     await page.evaluate(() => window.__proba.keep());
 
@@ -330,6 +395,7 @@ async function main() {
     result.statusAbsent = status;
     console.log(`stare ascuns: ${JSON.stringify(status)}`);
     await saveShot(page, '03-ascuns');
+    if (adopted) await page.screenshot({ path: path.join(shotsDir, '03-pagina-ascuns.png') }).catch(() => {});
     result.diffAbsent = await page.evaluate(() => window.__proba.diff());
     if (status.person) {
       check('imaginea fără om diferă de cea cu om', result.diffAbsent > 2, `diferență medie ${result.diffAbsent.toFixed(1)} din 255`);
@@ -340,6 +406,8 @@ async function main() {
     check('dimensiunea rămâne aceeași și cu efectul pornit',
       dimsAbsent.videoWidth === info.videoWidth && dimsAbsent.videoHeight === info.videoHeight,
       `${dimsAbsent.videoWidth}×${dimsAbsent.videoHeight}`);
+
+    await control.screenshot({ path: path.join(shotsDir, '03-fereastra-extensiei-ascuns.png') }).catch(() => {});
 
     // 5. revenirea
     await storageSet({ cmd: { name: 'toggle', id: Date.now() } });
@@ -355,10 +423,22 @@ async function main() {
     status = await storageGet('status');
     check('după revenire starea e „present”', status && status.state === 'present', status ? status.state : 'fără stare');
     await saveShot(page, '05-revenit');
+
+    // modul de reglaj: punctele mâinii și zona frunții desenate peste imagine
+    await storageSet({ debug: true });
+    await sleep(1200);
+    await saveShot(page, '05-reglaj');
+    await storageSet({ debug: false });
+    await sleep(600);
     const after = await page.evaluate(() => window.__proba.fps(3000));
     result.fpsAfter = after.fps;
     check('după revenire cadrele curg iar neatinse', after.fps >= 10, `${after.fps.toFixed(1)} cadre/s`);
 
+    if (pageHoldsCamera) {
+      await page.screenshot({ path: path.join(shotsDir, '06-pagina-la-final.png') }).catch(() => {});
+      console.log('      (pagina ține și ea camera pornită: pașii cu oprit, repornit și comutatorul se probează pe pagina locală)');
+      await page.evaluate(() => window.__proba.stop()).catch(() => {});
+    } else {
     // 6. camera oprită: analiza se oprește și ea
     await page.evaluate(() => window.__proba.stop());
     await sleep(2500);
@@ -385,6 +465,7 @@ async function main() {
     check('cu extensia oprită, pagina primește camera neatinsă', !off.isGenerator && off.kind === 'MediaStreamTrack', off.kind);
     await page.evaluate(() => window.__proba.stop());
     await storageSet({ enabled: true });
+    }
 
     await sleep(500);
     result.consoleIssues = consoleIssues;
