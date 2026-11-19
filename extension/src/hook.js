@@ -42,7 +42,7 @@
   const CROP_SLOW_MS = 500;       // cât de des măsor decuparea paginii de apel, cu omul în cadru
   const CROP_FAST_MS = 250;       // și cu o mână în cadru (urmează, poate, gestul)
   const CROP_REPLY_MS = 1500;     // cât aștept răspunsul la o măsurătoare
-  const CROP_COPY_WIDTH = 640;    // lățimea copiei pe care se caută fața
+  const CROP_COPY_WIDTH = 640;    // lățimea copiei cu care se măsoară decuparea
 
   const md = navigator.mediaDevices;
   if (!md || typeof md.getUserMedia !== 'function') return;
@@ -137,7 +137,7 @@
     // Meet): `crop` spune care, ca luminile să cadă unde e omul în imaginea ei. Un punct p al
     // camerei ajunge în imaginea paginii la (p − o) · s.
     crop: { s: 1, ox: 0, oy: 0 },
-    cropAskedAt: 0,          // când am cerut ultima oară fața dintr-un cadru al camerei, pentru măsurat
+    cropAskedAt: 0,          // când am cerut ultima oară ținerea imaginii trimise paginii dintr-un cadru, pentru măsurat
     cropTs: null,            // timpul acelui cadru: când iese din pagină, copia lui pleacă la măsurat
     cropBusy: false,         // o măsurătoare e pe drum
     cropTimer: 0,
@@ -193,25 +193,19 @@
     return q[q.length - 1].bitmap;
   }
 
-  // Decuparea măsurată de iframe: apropiată de cea știută se netezește, depărtată o înlocuiește.
-  // (Aceeași regulă ca blendCrop din core/crop.js; scriptul ăsta nu poate importa module.)
+  // Decuparea hotărâtă de iframe (el măsoară și tot el ține o măsurătoare depărtată până e întărită).
   function takeCrop(s, ox, oy) {
-    if (!(s >= 0.9 && s <= 4)) return;
-    const size = 1 / s;
-    if (!(ox > -0.08 && oy > -0.08 && ox + size < 1.08 && oy + size < 1.08)) return;
-    const c = late.crop;
-    const far = Math.abs(s - c.s) > 0.06 * c.s || Math.abs(ox - c.ox) > 0.03 || Math.abs(oy - c.oy) > 0.03;
-    const k = far ? 1 : 0.4;
-    c.s += (s - c.s) * k;
-    c.ox += (ox - c.ox) * k;
-    c.oy += (oy - c.oy) * k;
-    if (Math.abs(c.s - 1) < 0.03 && Math.abs(c.ox) < 0.012 && Math.abs(c.oy) < 0.012) { c.s = 1; c.ox = 0; c.oy = 0; }
+    if (!(s >= 0.9 && s <= 4) || !Number.isFinite(ox) || !Number.isFinite(oy)) return;
+    late.crop.s = s;
+    late.crop.ox = ox;
+    late.crop.oy = oy;
   }
 
-  // E vremea unei măsurători? Atunci cadrul ăsta al camerei pleacă spre iframe cu cererea ca
-  // fața să fie căutată sigur în el, iar timpul lui e ținut minte pentru când iese din pagină.
-  function wantCropFace(ts) {
-    if (!isMeet || link.hidden || late.cropBusy || !lateFlowing()) return false;
+  // E vremea unei măsurători? Atunci cadrul ăsta al camerei pleacă spre iframe cu cererea să țină minte
+  // imaginea pe care o primește pagina din el (camera sau fotografia camerei goale), iar timpul lui e
+  // ținut minte pentru când iese din pagină.
+  function wantCropRef(ts) {
+    if (!isMeet || late.cropBusy || !lateFlowing()) return false;
     const now = performance.now();
     if (now - late.cropAskedAt < (link.fast ? CROP_FAST_MS : CROP_SLOW_MS)) return false;
     late.cropAskedAt = now;
@@ -219,11 +213,14 @@
     return true;
   }
 
-  // o copie mică a cadrului ieșit din pagină pleacă la iframe, care îi caută fața
+  // o copie mică a cadrului ieșit din pagină pleacă la iframe, care o compară cu imaginea trimisă paginii
   function measureCrop(frame) {
     if (!link.target || link.state !== 'ready' || !link.enabled) { late.cropTs = null; return; }
     const ts = late.how === 'ts' ? frame.timestamp : null;
     late.cropTs = null;
+    // modelul e o singură mărire pe ambele axe: dacă pagina scoate alt format decât al camerei, nu se măsoară
+    const shape = (frame.displayWidth / frame.displayHeight) / (late.camW / late.camH);
+    if (!(shape > 0.98 && shape < 1.02)) return;
     let copy = null;
     try { copy = frame.clone(); } catch {}
     if (!copy) return;
@@ -435,7 +432,7 @@
       link.pending.set(id, { resolve, timer, split, ts });
       try {
         link.target.postMessage(
-          { tag: TAG, type: 'frame', id, bitmap, wantOutput, split, ts, needFace: wantCropFace(ts),
+          { tag: TAG, type: 'frame', id, bitmap, wantOutput, split, ts, needRef: wantCropRef(ts),
             late: lateFlowing() ? late.how : '', width: bitmap.width, height: bitmap.height },
           link.origin, [bitmap]);
       } catch {

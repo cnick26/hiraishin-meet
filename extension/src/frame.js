@@ -12,7 +12,7 @@
 import { HandLandmarker, ImageSegmenter, FaceDetector } from '../vendor/tasks-vision/vision_bundle.mjs';
 import { createGestureDetector, foreheadZone, diagnose } from './core/gesture.js';
 import { createEffectState } from './core/states.js';
-import { fitCrop } from './core/crop.js';
+import { toLuma, alignCrop, createCropTracker } from './core/crop.js';
 import { frameMotion, comparePhoto, createPhotoHealth, createPhotoTaker, fitPhoto } from './core/photo.js';
 import { effectParams, EFFECT_MS } from './timeline.js';
 import { createRenderer } from './render.js';
@@ -21,6 +21,7 @@ const TAG = 'ddc';
 const SEG_WIDTH = 256;
 const FACE_HOLD_MS = 1000;      // cât mai e bună ultima față văzută (mâna o poate acoperi)
 const FACE_EVERY = 3;           // fața se caută o dată la atâtea cadre analizate
+const REF_KEEP = 4;             // câte imagini trimise paginii țin minte pentru măsurarea decupării
 const SEG_EVERY_IDLE = 3;       // silueta, în repaus, la fel
 const STATUS_EVERY_MS = 1000;
 const PHOTO_CHECK_MS = 700;     // cât de des se compară fotografia cu cadrul de acum
@@ -54,10 +55,14 @@ function post(msg, transfer, target = parentWindow, origin = parentOrigin) {
 const config = { enabled: true, debug: false };
 let faceNow = false;            // ultima căutare a feței a găsit una
 let lateHow = '';               // cum a recunoscut pagina imaginea de după prelucrarea ei: 'ts', 'size' sau ''
-// Fețele găsite proaspăt în imaginea camerei, cu timpul cadrului lor: cu ele se compară fața din
-// imaginea ieșită din pagina de apel, ca să aflu cât a mărit și de unde a decupat pagina.
-const faceLog = [];             // { ts, at, face }
-let lastCrop = null;            // ultima decupare măsurată: { s, ox, oy }
+// Ultimele imagini trimise paginii de apel, cu timpul cadrului lor: cu ele se compară imaginea ieșită
+// din pagină, ca să aflu cât a mărit și de unde a decupat pagina. Luminanța și masca omului, la mărimea măștii.
+const refLog = [];              // { ts, at, lum, mask | null, w, h }
+let lastCrop = null;            // ultima decupare măsurată: { s, ox, oy }; de lângă ea pornește căutarea următoare
+const cropTracker = createCropTracker(); // decuparea cu care se desenează luminile
+let cropScore = null;           // cât de bine s-a potrivit ultima măsurătoare reușită (corelația, 0..1)
+let cropCanvas = null;          // unde se desenează imaginea ieșită din pagină ca să i se citească luminanța
+let cropCtx = null;
 const gesture = createGestureDetector();
 const effect = createEffectState({ outMs: EFFECT_MS.out, inMs: EFFECT_MS.in });
 
@@ -474,6 +479,25 @@ function segment(view, bitmap, ts) {
   return ok;
 }
 
+// Imaginea pe care o primește pagina de apel la cadrul ăsta, după starea efectului: cu omul în cadru e
+// camera (cu masca lui, ca să se compare doar el), cu omul ascuns e fotografia camerei goale. Într-o
+// tranziție imaginea trimisă se schimbă de la un cadru la altul: nu se ține nimic, rămâne ultima decupare.
+function keepRef(view, state, small, now, frameTs) {
+  const n = view.maskW * view.maskH;
+  let lum = null;
+  let mask = null;
+  if (state === 'present') {
+    lum = toLuma(small, n);
+    mask = view.maskNow.slice();
+  } else if (state === 'absent' && view.photoSmall) {
+    lum = toLuma(view.photoSmall, n);
+  } else {
+    return;
+  }
+  refLog.push({ ts: frameTs, at: now, lum, mask, w: view.maskW, h: view.maskH });
+  if (refLog.length > REF_KEEP) refLog.shift();
+}
+
 function pickFace(result) {
   let best = null;
   let bestSize = 0;
@@ -499,9 +523,10 @@ function hasLights(p) {
  * @param {boolean} wantOutput pagina așteaptă cadrul desenat
  * @param {boolean} split luminile se pun după pagina de apel: imaginea iese fără ele, iar ele separat
  * @param {number|null} frameTs timpul cadrului camerei, cum îl vede și pagina
- * @param {boolean} needFace fața se caută sigur în cadrul ăsta (urmează o măsurare a decupării)
+ * @param {boolean} needRef pagina vrea să măsoare decuparea pe cadrul ăsta: silueta se calculează sigur, iar
+ *   imaginea trimisă paginii (camera sau fotografia) se ține minte pentru comparație
  */
-function process(bitmap, wantOutput, split, frameTs, needFace) {
+function process(bitmap, wantOutput, split, frameTs, needRef) {
   const now = performance.now();
   const gap = now - lastFrameAt;
   if (gap < 1000) sampleGap += (gap - sampleGap) * 0.2;
@@ -526,10 +551,12 @@ function process(bitmap, wantOutput, split, frameTs, needFace) {
 
   // silueta, fotografia camerei goale și potrivirea ei
   // cât cadrul pare gol, silueta se caută la fiecare analiză: fotografia se sprijină pe ea
-  const doSeg = wantOutput || active || view.frames % SEG_EVERY_IDLE === 0 || !person.seen || view.taker.watching;
+  const doSeg = wantOutput || active || needRef || view.frames % SEG_EVERY_IDLE === 0 || !person.seen || view.taker.watching;
+  let refSmall = null;       // copia mică a cadrului, dacă silueta s-a calculat pe el
   if (doSeg && segment(view, bitmap, ts)) {
     renderer.setMask(view.maskNow, view.maskW, view.maskH);
     const small = readRgb(view.segCtx, view.maskW, view.maskH);
+    refSmall = small;
     const motion = frameMotion(view.prevSmall, small);
     view.prevSmall = small;
     // cadru gol: nici siluetă, nici mână, nici față la ultima căutare
@@ -563,16 +590,12 @@ function process(bitmap, wantOutput, split, frameTs, needFace) {
   const handResult = tasks.h.detectForVideo(bitmap, ts);
   lastHands = handResult.landmarks || [];
   // cât cadrul pare gol, fața se caută la fiecare analiză: de ea atârnă fotografia de fundal
-  if (frameCount % FACE_EVERY === 0 || lastHands.length > 0 || !lastFace || person.area < 0.003 || needFace) {
+  if (frameCount % FACE_EVERY === 0 || lastHands.length > 0 || !lastFace || person.area < 0.003) {
     const found = pickFace(tasks.f.detectForVideo(bitmap, ts));
     faceNow = !!found;
     if (found) {
       lastFace = found;
       lastFaceAt = now;
-      if (typeof frameTs === 'number') {
-        faceLog.push({ ts: frameTs, at: now, face: found });
-        if (faceLog.length > 8) faceLog.shift();
-      }
     }
   }
   const face = now - lastFaceAt <= FACE_HOLD_MS ? lastFace : null;
@@ -593,6 +616,7 @@ function process(bitmap, wantOutput, split, frameTs, needFace) {
   const blocked = tick.state === 'present' && !canHide(view, now);
   const charge = holdConsumed || transitioning || blocked ? 0 : g.progress;
   trackNotes(now, view, tick.state);
+  if (needRef && refSmall && typeof frameTs === 'number') keepRef(view, tick.state, refSmall, now, frameTs);
   const fx = tick.state !== 'present' || charge > 0 || config.debug;
 
   let out = null;
@@ -649,8 +673,12 @@ function writeStatus(now, state, view, w, h) {
     face: now - lastFaceAt <= FACE_HOLD_MS,
   };
   if (lateHow) status.late = lateHow;
-  // decuparea paginii de apel, cum a fost măsurată ultima oară: mărire, început pe lățime și pe înălțime
-  if (lateHow && lastCrop) status.crop = [lastCrop.s, lastCrop.ox, lastCrop.oy].map((v) => Math.round(v * 1000) / 1000);
+  // decuparea paginii de apel cu care se desenează luminile: mărire, început pe lățime și pe înălțime
+  if (lateHow && lastCrop) {
+    const used = cropTracker.current;
+    status.crop = [used.s, used.ox, used.oy].map((v) => Math.round(v * 1000) / 1000);
+    if (cropScore !== null) status.cropScore = Math.round(cropScore * 100) / 100;
+  }
   if (lastDiag) status.diag = lastDiag;
   // scrisul stării nu are voie să coste un cadru
   try { chrome.storage.local.set({ status }).catch(() => {}); } catch {}
@@ -685,8 +713,9 @@ async function recover(lastError) {
   }
 }
 
-// Imaginea ieșită din pagina de apel (o copie mică): îi caut fața și o compar cu fața din cadrul
-// camerei din care a fost făcută. Fără timp pe cadru (pagina și-a pus alții), cu cea mai proaspătă.
+// Imaginea ieșită din pagina de apel (o copie mică): o compar cu imaginea pe care i-am trimis-o la
+// cadrul din care a fost făcută și află cât a mărit și de unde a decupat pagina. Fără timp pe cadru
+// (pagina și-a pus alții), cu cea mai proaspătă imagine trimisă.
 function measureCrop(data) {
   const bitmap = data.bitmap;
   try {
@@ -694,18 +723,27 @@ function measureCrop(data) {
     const now = performance.now();
     let ref = null;
     if (typeof data.ts === 'number') {
-      ref = faceLog.find((entry) => entry.ts === data.ts) || null;
+      ref = refLog.find((entry) => entry.ts === data.ts) || null;
     } else {
-      const last = faceLog[faceLog.length - 1];
+      const last = refLog[refLog.length - 1];
       if (last && now - last.at < 150) ref = last;
     }
     if (!ref) return { ok: false };
-    const ts = Math.max(Math.round(now), lastTs + 1);
-    lastTs = ts;
-    const fit = fitCrop(ref.face, pickFace(tasks.f.detectForVideo(bitmap, ts)));
+    const { w, h } = ref;
+    if (!cropCanvas || cropCanvas.width !== w || cropCanvas.height !== h) {
+      cropCanvas = new OffscreenCanvas(w, h);
+      cropCtx = cropCanvas.getContext('2d', { alpha: false, willReadFrequently: true });
+      cropCtx.imageSmoothingQuality = 'high';
+    }
+    cropCtx.drawImage(bitmap, 0, 0, w, h);
+    const out = toLuma(readRgb(cropCtx, w, h), w * h);
+    const fit = alignCrop({ cam: ref.lum, out, mask: ref.mask, w, h, prev: lastCrop });
     if (!fit) return { ok: false };
-    lastCrop = fit;
-    return { ok: true, s: fit.s, ox: fit.ox, oy: fit.oy };
+    lastCrop = { s: fit.s, ox: fit.ox, oy: fit.oy };
+    cropScore = fit.score;
+    // pagina primește decuparea de folosit, nu măsurătoarea brută: una depărtată așteaptă să fie întărită
+    const used = cropTracker.take(lastCrop);
+    return { ok: true, s: used.s, ox: used.ox, oy: used.oy };
   } catch {
     return { ok: false };
   } finally {
@@ -733,12 +771,16 @@ function onMessage(event) {
   // hook.js repetă atunci ultima imagine desenată în loc să arate cadrul brut
   const hidden = config.enabled && !dead && effect.state !== 'present';
   let result = { mode: hidden ? 'fx' : 'pass', hidden, fast: false, out: null, lights: null };
-  if (typeof data.late === 'string') lateHow = data.late;
+  if (typeof data.late === 'string') {
+    lateHow = data.late;
+    // pagina de apel n-are etajul de după: decuparea știută nu mai spune nimic
+    if (!lateHow) { lastCrop = null; cropScore = null; refLog.length = 0; cropTracker.reset(); }
+  }
   let lastError = null;
   try {
     if (config.enabled && bitmap && tasks && !recovering && !dead) {
       result = process(bitmap, data.wantOutput === true, data.split === true,
-        typeof data.ts === 'number' ? data.ts : null, data.needFace === true) || result;
+        typeof data.ts === 'number' ? data.ts : null, data.needRef === true) || result;
       errorsInRow = 0;
     }
   } catch (err) {
