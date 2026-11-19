@@ -6,6 +6,7 @@
 //   node test/e2e/run.mjs --url=<adresă>     aceeași probă pe o pagină reală (fără login, fără clicuri)
 //   --video=<fișier .mjpeg sau .y4m>         imaginea camerei false (altfel, modelul de test al Chromium)
 //   --shots=<folder>                         unde salvează cadrele (implicit test/e2e/.tmp/cadre)
+//   --marime=<lățime>x<înălțime>             mărimea cerută camerei pe pagina locală (implicit 1280x720)
 //   --other-sites                            pornește și comutatorul pentru alte site-uri (Zoom, Teams) și nu cere ca pagina să fie Meet
 //   --chrome                                 în Google Chrome instalat, nu în Chromium-ul Playwright
 //   --headed                                 cu fereastră
@@ -189,6 +190,8 @@ const HELPERS = `(() => {
   window.__proba = P;
 })()`;
 
+// mărimea cerută camerei de pagina locală (camera falsă dă cel mult mărimea videoului de probă)
+const pageSize = (opt('marime') || '1280x720').split('x').map(Number);
 const LOCAL_PAGE = `<!doctype html>
 <html lang="ro"><head><meta charset="utf-8"><title>Pagină de probă</title></head>
 <body>
@@ -196,7 +199,7 @@ const LOCAL_PAGE = `<!doctype html>
   // cere camera și microfonul la încărcare, cum face pagina de dinaintea unui apel
   window.__pageStreamPromise = navigator.mediaDevices.getUserMedia({
     audio: true,
-    video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
+    video: { width: { ideal: ${pageSize[0]} }, height: { ideal: ${pageSize[1]} }, frameRate: { ideal: 30 } },
   });
 </script>
 </body></html>`;
