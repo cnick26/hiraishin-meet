@@ -228,7 +228,9 @@ async function main() {
     await control.goto(`chrome-extension://${extensionId}/popup.html`);
     const storageSet = (obj) => control.evaluate((o) => chrome.storage.local.set(o), obj);
     const storageGet = (key) => control.evaluate((k) => chrome.storage.local.get(k).then((r) => r[k]), key);
-    await storageSet({ enabled: true, otherSites, debug: false });
+    // pe Zoom și Teams comutatorul se bifează abia după ce pagina s-a încărcat, cum face un om
+    // care îl pornește cu apelul deschis: trebuie să prindă fără reîncărcarea paginii
+    await storageSet({ enabled: true, otherSites: false, debug: false });
     const manifest = await control.evaluate(() => chrome.runtime.getManifest());
     check('extensia s-a încărcat', manifest.name === 'Dispari din cadru', `„${manifest.name}” ${manifest.version}`);
     control.on('console', (m) => { if (m.type() === 'error') consoleIssues.push(`[fereastra extensiei] ${m.text()}`); });
@@ -287,6 +289,11 @@ async function main() {
       result.csp = csp;
       console.log(`titlu: ${result.title}`);
       console.log(`CSP-ul paginii: ${csp}`);
+    }
+    if (otherSites) {
+      await storageSet({ otherSites: true });
+      await sleep(300);
+      console.log('comutatorul pentru Zoom și Teams: bifat după încărcarea paginii');
     }
     // dacă pagina a cerut ea însăși camera, iframe-ul extensiei e deja pus
     result.pageAskedCamera = await page.evaluate(() => !!document.querySelector('iframe[data-ddc-iframe]'));

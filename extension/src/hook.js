@@ -745,18 +745,10 @@
     } catch {}
   }
 
-  if (isMeet) {
-    install();
-    installLateStage();
-  } else {
-    // Pe celelalte site-uri (Zoom, Teams) nu ating nimic până nu aflu că omul a pornit
-    // comutatorul lor. bridge.js se încarcă imediat după scriptul ăsta, de aceea întreb de câteva ori.
-    const tryInstall = async (delays) => {
-      for (const delay of delays) {
-        await new Promise((r) => setTimeout(r, delay));
-        if (await askActive()) { install(); return; }
-      }
-    };
-    tryInstall([0, 80, 500]);
-  }
+  // Pe toate site-urile, din prima clipă, înaintea scripturilor paginii: altfel pagina își poate
+  // lua funcția de cameră neatinsă. Pe Zoom și Teams, cât comutatorul lor e oprit, fiecare cerere
+  // de cameră primește camera neatinsă (askActive, la fiecare cerere), iar bifa prinde la
+  // următoarea pornire a camerei, fără reîncărcarea paginii.
+  install();
+  if (isMeet) installLateStage();
 })();

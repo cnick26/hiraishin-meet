@@ -73,7 +73,7 @@ Comutatorul din fereastra extensiei o oprește: efectul și gestul dispar pe loc
 
 Ca să iasă cu totul din drum (sau ca să intre, dacă era oprită când ai pornit camera), **oprește și repornește camera în apel** sau reîncarcă pagina. Extensia se agață de cameră în clipa în care pagina o cere: o cameră pornită cu extensia oprită rămâne neatinsă până la următoarea pornire. Pe Meet, extensia stă și după prelucrarea paginii (vezi „Cum lucrează”); ca să iasă și de acolo, oprește-o din comutator și reîncarcă pagina.
 
-Comutatorul pentru Zoom și Teams se aplică abia după ce **reîncarci pagina** lor.
+Comutatorul pentru Zoom și Teams se aplică la fel: de la **următoarea pornire a camerei** în apel (oprește-o și repornește-o), fără să reîncarci pagina.
 
 ### Dacă gestul nu e prins
 
