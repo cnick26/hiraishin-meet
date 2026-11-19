@@ -249,6 +249,7 @@
     clearTimeout(link.idleTimer);
     if (link.state === 'ready' || link.state === 'loading') {
       if (link.iframe && link.iframe.isConnected) return;
+      note('iframe-ul a fost scos din pagină; îl pun din nou');
       failLink(); // pagina ne-a scos iframe-ul; îl cerem din nou
     }
     link.state = 'loading';
@@ -263,6 +264,7 @@
     clearTimeout(link.loadTimer);
     link.loadTimer = setTimeout(() => {
       if (link.state !== 'loading') return;
+      note('iframe-ul nu s-a încărcat în 30 s');
       failLink();
       if (link.relinkTries > 0 && link.relinkTries < RELINK_TRIES) relinkLater(RELINK_EVERY_MS);
     }, LOAD_TIMEOUT_MS);
@@ -279,6 +281,7 @@
   // iframe-ul nu mai răspunde, deși e încă în pagină (extensie reîncărcată, proces căzut)
   function linkTimedOut() {
     if (++link.timeouts < DEAD_AFTER_TIMEOUTS) return;
+    note('iframe-ul nu mai răspunde');
     failLink();
     const now = performance.now();
     if (link.livePipelines > 0 && now - link.lastRelink > RELINK_EVERY_MS) {
@@ -302,6 +305,7 @@
       link.mode = 'pass';
       link.relinkTries = 0;
       clearTimeout(link.loadTimer);
+      note('iframe-ul e gata');
     } else if (data.type === 'config') {
       link.enabled = data.enabled !== false;
       if (!link.enabled) link.mode = 'pass';
@@ -578,23 +582,35 @@
 
   // ---- înlocuirea lui getUserMedia ----
 
+  // Ce a primit pagina la fiecare cerere de cameră și de ce: se citește din consola paginii
+  // (window.__ddcLog), când camera dintr-un apel nu trece prin extensie și nu se vede de ce.
+  const log = [];
+  try { Object.defineProperty(window, '__ddcLog', { value: log }); } catch {}
+  const note = (what) => {
+    log.push({ t: Math.round(performance.now()), what, link: link.state });
+    if (log.length > 40) log.shift();
+  };
+
   async function patchedGetUserMedia(constraints) {
     const stream = await nativeGetUserMedia.call(this, constraints);
     try {
       const videoTracks = stream.getVideoTracks();
       if (videoTracks.length === 0) return stream;
-      if (!(await askActive())) return stream;
+      const asked = performance.now();
+      if (!(await askActive())) { note(`neatinsă: comutatorul (răspuns în ${Math.round(performance.now() - asked)} ms)`); return stream; }
       ensureLink();
       // fără iframe nu am ce face cu cadrele: camera rămâne neatinsă
-      if (link.state === 'failed' || link.state === 'none') return stream;
+      if (link.state === 'failed' || link.state === 'none') { note('neatinsă: iframe-ul nu s-a putut pune'); return stream; }
       for (const track of videoTracks) {
-        if (track.readyState !== 'live') continue;
+        if (track.readyState !== 'live') { note(`neatinsă: track ${track.readyState}`); continue; }
         const wrapped = wrapVideoTrack(track);
         stream.removeTrack(track);
         stream.addTrack(wrapped);
+        note(`prin extensie: ${track.getSettings().width}x${track.getSettings().height}, conducte ${link.livePipelines}`);
       }
-    } catch {
+    } catch (err) {
       // orice eroare de-a noastră: pagina primește camera neatinsă
+      note(`neatinsă: eroare ${String(err && err.name)}`);
     }
     return stream;
   }
