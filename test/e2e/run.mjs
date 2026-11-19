@@ -53,6 +53,13 @@ const check = (name, ok, detail = '') => {
   console.log(`${ok ? 'OK  ' : 'PICĂ'}  ${name}${detail ? `  [${detail}]` : ''}`);
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Verificările care cer omul ascuns. Fără imaginea camerei goale extensia nu ascunde pe nimeni (pe
+// modelul de test al browserului nu există cadru gol din care s-o ia): atunci ele se sar, cu motivul.
+let canHide = true;
+const checkHidden = (name, ok, detail = '') => {
+  if (canHide) check(name, ok, detail);
+  else console.log(`SARE  ${name}  [fără imaginea camerei goale omul nu poate fi ascuns]`);
+};
 
 // Funcțiile de măsurare puse în pagină. Fără innerHTML: pagina are Trusted Types.
 const HELPERS = `(() => {
@@ -488,6 +495,7 @@ async function main() {
     await page.evaluate(() => window.__proba.keep());
 
     // 4. dispariția
+    canHide = ((await readStatus()) || {}).photo === 'good';
     await sendCmd('toggle');
     const out = [];
     const tOut = Date.now();
@@ -500,12 +508,16 @@ async function main() {
     const peakLuma = Math.max(...out.map((s) => s.luma));
     const peakYellow = Math.max(...out.map((s) => s.yellow));
     result.vanish = { idleLuma: idleStats.luma, peakLuma, idleYellow: idleStats.yellow, peakYellow, samples: out.length };
-    check('la dispariție se vede fulgerul', peakLuma > idleStats.luma + 8 || peakYellow > idleStats.yellow + 0.01,
+    checkHidden('la dispariție se vede fulgerul', peakLuma > idleStats.luma + 8 || peakYellow > idleStats.yellow + 0.01,
       `luminozitate ${idleStats.luma.toFixed(1)} → vârf ${peakLuma.toFixed(1)}; galben aprins ${(idleStats.yellow * 100).toFixed(2)}% → ${(peakYellow * 100).toFixed(2)}%`);
 
     await sleep(1200);
     status = await readStatus();
-    check('după dispariție starea e „absent”', status && status.state === 'absent', status ? status.state : 'fără stare');
+    checkHidden('după dispariție starea e „absent”', status && status.state === 'absent', status ? status.state : 'fără stare');
+    if (!canHide) {
+      check('fără imaginea camerei goale, comanda nu ascunde pe nimeni', status && status.state === 'present' && status.photo !== 'good',
+        status ? `stare ${status.state}; imaginea camerei goale: ${status.photo}` : 'fără stare');
+    }
     const absent = await page.evaluate(() => window.__proba.fps(5000));
     result.fpsAbsent = absent.fps;
     check('cât ești ascuns, cadrele prelucrate curg', absent.fps >= 5, `${absent.fps.toFixed(1)} cadre/s (${absent.frames} în 5 s)`);
@@ -624,7 +636,7 @@ async function main() {
       await sleep(250);
     }
     check('comanda dată cât extensia era oprită nu a ascuns pe nimeni', before === 'present', before);
-    check('camera oprită și repornită pe loc cât omul e ascuns îl readuce în cadru',
+    checkHidden('camera oprită și repornită pe loc cât omul e ascuns îl readuce în cadru',
       hiddenState === 'absent' && sr && sr.state === 'present',
       `${before} → ${hiddenState} → oprit, repornit → ${sr ? sr.state : 'fără stare'}`);
     await page.evaluate(() => window.__proba.stop());
@@ -647,7 +659,7 @@ async function main() {
     await sleep(300);
     const held = await page.evaluate(() => window.__proba.fps(1500));
     const heldDiff = await page.evaluate(() => window.__proba.diff());
-    check('cu prelucrarea ruptă cât omul e ascuns, rămâne ultima imagine desenată', removed && st.state === 'absent' && heldDiff < 0.5 && held.fps < 8,
+    checkHidden('cu prelucrarea ruptă cât omul e ascuns, rămâne ultima imagine desenată', removed && st.state === 'absent' && heldDiff < 0.5 && held.fps < 8,
       `stare ${st.state}; diferență față de imaginea ascunsă ${heldDiff.toFixed(2)} din 255; ${held.fps.toFixed(1)} cadre/s`);
     await sleep(2500);
     const freed = await page.evaluate(() => window.__proba.fps(2000));
