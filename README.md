@@ -2,7 +2,7 @@
 
 Extensie de Chrome pentru apelurile video din browser. Îți duci două degete la frunte, le ții o jumătate de secundă și dispari din imagine: un fulger galben, silueta ta se strânge într-o rază de lumină, iar ceilalți văd camera goală. Același gest te aduce înapoi.
 
-E făcută pentru Google Meet. Pe Zoom și Teams în browser există un comutator, oprit la instalare. Ce a fost încercat și ce nu e în tabelul „Ce a fost probat și ce nu”: pe scurt, un apel real cu oameni încă nu.
+E făcută pentru Google Meet. Pe Zoom și Teams în browser există un comutator, oprit la instalare. Ce a fost încercat și ce nu e în tabelul „Ce a fost probat și ce nu”: pe scurt, gestul și efectul au fost încercate de un om pe Meet, dar ce ajunge la ceilalți dintr-un apel încă nu.
 
 Imaginea camerei se prelucrează doar în browserul tău. Extensia nu face nicio cerere de rețea.
 
@@ -17,6 +17,9 @@ Imaginea camerei se prelucrează doar în browserul tău. Extensia nu face nicio
 3. Pornește „Developer mode” (comutatorul din dreapta sus).
 4. Apasă „Load unpacked” și alege folderul de la pasul 1 (cel în care se află `manifest.json`).
 5. În listă apare „Dispari din cadru”. Dacă vrei iconița la îndemână, apasă piesa de puzzle din bara Chrome și fixeaz-o.
+6. **Reîncarcă pagina de apel** (F5) dacă era deja deschisă. Fără asta extensia nu face nimic în ea.
+
+**De fiecare dată când reîncarci extensia** (săgeata rotundă din `chrome://extensions`, de pildă după ce ai luat o variantă nouă din repo), reîncarcă și pagina de apel. Pagina rămasă deschisă e legată de varianta veche, care nu mai există: camera merge, dar gestul și butoanele nu mai fac nimic, iar oprit/pornit din fereastra extensiei nu o readuce.
 
 Folderul trebuie să rămână pe disc cât folosești extensia: Chrome o încarcă de acolo la fiecare pornire. Dacă îl muți, repeți pașii 2-4.
 
@@ -26,22 +29,20 @@ De știut:
 - O extensie încărcată așa e „în mod dezvoltator”: Chrome poate afișa din când în când un avertisment despre asta.
 - Pe un calculator administrat de firmă, „Load unpacked” poate fi blocat. Atunci extensia nu se poate instala pe calea asta.
 
-După instalare, reîncarcă pagina de Meet dacă era deja deschisă.
-
 ## Folosire
 
 ### 1. Intră în apel ca de obicei
 
 Extensia pornește singură când Meet îți cere camera. Întâi își încarcă modelele (o secundă și jumătate pe calculatorul de probă; pe altul poate dura mai mult); până atunci și oricând nu faci gestul, cadrele camerei merg mai departe neatinse.
 
-### 2. Lasă extensia să învețe fundalul
+### 2. Ieși o dată din cadru, ca extensia să salveze fundalul
 
-Ca să te poată scoate din imagine, extensia trebuie să știe cum arată camera fără tine. Sunt două căi:
+Ca să te poată scoate din imagine, extensia trebuie să știe cum arată camera fără tine.
 
-- **Cea sigură:** ieși două-trei secunde complet din cadru, o singură dată, la început. Extensia ține minte toată camera.
-- **Fără să faci nimic:** extensia adună singură fundalul din zonele în care nu stai. Ce e exact în spatele tău rămâne necunoscut până te miști și e umplut, la nevoie, cu o culoare luată din vecinătate. Arată mai slab decât prima cale.
+- **Calea bună:** ieși două-trei secunde complet din cadru, o singură dată, la început. Când extensia vede cadrul gol (nicio siluetă, nicio mână, nicio față) timp de o secundă, îl fotografiază întreg și îl ține ca fundal fix. De aici nu-l mai schimbă cât stai în fața lui. Fereastra extensiei (apasă pe iconiță) scrie atunci „Fundal salvat cu cadrul gol.”
+- **Dacă nu ieși deloc:** extensia adună fundalul din zonele în care nu stai, iar fereastra ei scrie „Fundal adunat pe lângă tine”, cu un procent. Ce e exact în spatele tău rămâne necunoscut până te miști și e umplut cu o culoare luată din vecinătate: în locul tău se vede o pată moale, nu peretele. Merge, dar arată vizibil mai slab.
 
-Apasă pe iconița extensiei: fereastra ei arată cât din fundal e învățat. Dacă ai mutat camera sau s-a schimbat mult lumina, apasă „Reînvață fundalul” și ieși iar din cadru.
+Fundalul salvat se reface singur de fiecare dată când ieși iar din cadru cel puțin două-trei secunde. Dacă ai mutat camera sau s-a schimbat mult lumina și nu vrei să te ridici de două ori, apasă „Reînvață fundalul” și ieși din cadru.
 
 ### 3. Fă gestul
 
@@ -85,13 +86,13 @@ Pragurile (cât de lipite degetele, cât de mare zona frunții, cât se ține) s
 - **Nu ascunde sunetul.** Microfonul rămâne neatins: ceilalți te aud în continuare.
 - **Nu are sunet de efect.**
 - **Nu șterge umbra și reflexia ta.** Ce se vede din tine în afara siluetei (umbra pe perete, reflexia într-un geam) rămâne în imagine.
-- **Fundalul din spatele tău e o imagine ținută minte, nu una vie.** Cât ești ascuns, ceilalți văd fundalul învățat, împrospătat doar în zonele în care extensia nu vede niciun om. Cine trece prin spatele tău s-ar putea să nu apară deloc sau să apară pe bucăți. Neîncercat cu un om real.
+- **Fundalul e o fotografie, nu o imagine vie.** Cât ești ascuns, ceilalți văd cadrul gol salvat, nemișcat: cine trece prin spatele tău nu apare, iar dacă se schimbă lumina din cameră, fotografia rămâne cum era până ieși iar din cadru sau apeși „Reînvață fundalul”. (Dacă n-ai ieșit niciodată din cadru, fundalul se împrospătează doar în zonele în care extensia nu vede niciun om.)
 - **Dacă fundalul nu e învățat deloc** (de pildă stai foarte aproape și acoperi toată imaginea), cât ești ascuns se vede o culoare plină, nu camera goală.
 - **Consumă cât e pornită.** Cât merge camera, extensia caută mâna în imagine de 7-8 ori pe secundă (de vreo 15, cât e o mână în cadru), chiar dacă nu faci gestul. Pe un laptop pe baterie se simte. Cât nu ai nevoie de ea, oprește-o din comutator.
 - **Nu stinge camera dacă pagina o lasă pornită fără s-o oprească.** O pagină care renunță la cameră fără s-o oprească explicit o lasă aprinsă până închizi fila. Meet o oprește explicit.
 - **Nu merge în aplicațiile instalate** (Zoom sau Teams de desktop), doar în Chrome.
 - **Zoom și Teams în browser:** comutatorul e la „Mai multe”, oprit la instalare. Pe paginile lor fără cont, camera cerută de pagină trece prin extensie; într-un apel real nu a fost încercată.
-- **Efectele de fundal ale Meet** (estompare, fundal virtual): nu a fost încercată împreună cu ele. Extensia îi dă lui Meet o imagine de cameră obișnuită, deci Meet ar trebui să-și pună efectul peste ea; pentru prima încercare, ține-le oprite.
+- **Efectele de fundal ale Meet** (estompare, fundal virtual): ține-le oprite. Nu au fost probate împreună cu extensia. O singură observație, pe pagina de dinaintea apelului, cu un fundal virtual Meet pornit: lumina de la degete a apărut, dar în trei cadre luate la 1-2 secunde după gest omul era tot în imagine și fulgerul nu se vedea. Trei cadre nu sunt o probă, dar până la una, socotește că împreună nu merg.
 - **Pe un calculator lent gestul poate să nu fie prins.** Îi trebuie cel puțin vreo 4 analize pe secundă (cifra e în fereastra extensiei). Sub atât rămân butonul și scurtătura.
 - **Două fluxuri de cameră pornite deodată în aceeași pagină** (de pildă o previzualizare și apelul) împart aceeași prelucrare, deci cât ești ascuns fiecare are cam jumătate din cadre. Dacă au mărimi diferite, fiecare își învață fundalul separat.
 
@@ -101,8 +102,11 @@ Pragurile (cât de lipite degetele, cât de mare zona frunții, cât se ține) s
 |---|---|
 | Chrome 157 și Chromium 159 pe Linux, cu cameră falsă, pe o pagină de probă cu regulile de securitate ale Meet | probat automat (`npm run test:e2e`: 29 de verificări cu un video cu un om, 28 cu modelul de test al browserului) |
 | `meet.google.com` fără cont: pagina aplicației Meet își cere singură camera, iar cererea trece prin extensie | probat automat |
-| Un apel Meet real, cu oameni | neprobat |
-| Gestul făcut de un om în fața camerei | neprobat; logica lui e testată pe puncte de mână generate, nu pe imagini reale |
+| Gestul făcut de un om în fața camerei | încercat de un singur om, pe camera unui laptop, în Chrome pe Linux: gestul a fost prins și a pornit dispariția și revenirea, cu pragurile din repo. Pe alte mâini, camere și lumini, neprobat; logica e testată în rest pe puncte de mână generate |
+| Meet în Chrome-ul obișnuit, cu cont | încercat de același om, singur în apel, fără al doilea participant |
+| Ce ajunge la ceilalți dintr-un apel Meet | neprobat |
+| Statul ascuns mai multe minute, cu fundalul salvat | neprobat pe o cameră reală |
+| Efectele de fundal ale Meet împreună cu extensia | neprobat; vezi observația de la „Ce nu face” |
 | Windows și macOS | neprobat |
 | Zoom și Teams în browser, într-un apel | neprobat |
 
@@ -119,7 +123,7 @@ Pe o placă video integrată de laptop (AMD Radeon 610M), la 1280×720: 30 de ca
 Ce se întâmplă când ceva nu merge:
 
 - **Cât ești în cadru**, o eroare a extensiei lasă cadrele să treacă neatinse.
-- **Cât ești ascuns**, un cadru care nu s-a putut prelucra nu iese brut (te-ar arăta): se repetă ultima imagine desenată. Dacă prelucrarea nu-și revine în 3-4 secunde, extensia renunță și camera merge iar neatinsă, **cu tine în ea**. La fel dacă extensia e reîncărcată sau scoasă în timpul apelului. E o alegere: mai bine apari decât să rămâi cu imaginea înghețată într-un apel.
+- **Cât ești ascuns**, un cadru care nu s-a putut prelucra nu iese brut (te-ar arăta): se repetă ultima imagine desenată. Dacă prelucrarea nu-și revine în 3-4 secunde, extensia renunță și camera merge iar neatinsă, **cu tine în ea**. La fel dacă extensia e reîncărcată sau scoasă în timpul apelului (după o reîncărcare, pagina de apel trebuie și ea reîncărcată ca extensia să lucreze din nou). E o alegere: mai bine apari decât să rămâi cu imaginea înghețată într-un apel.
 - Dacă prelucrarea dă erori cadru după cadru pe placa video, extensia încearcă o dată pe procesor. Dacă nici așa nu merge, se oprește, iar fereastra ei spune asta.
 
 ## Confidențialitate
