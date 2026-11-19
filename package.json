@@ -1,0 +1,18 @@
+{
+  "name": "dispari-din-cadru",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Extensie Chrome: la gestul cu două degete la frunte dispari din imaginea camerei, în apelurile din browser.",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test test/unit/*.test.mjs",
+    "test:e2e": "node test/e2e/run.mjs",
+    "zip": "node scripts/build.mjs && node scripts/zip.mjs"
+  },
+  "devDependencies": {
+    "@mediapipe/tasks-vision": "0.10.35",
+    "playwright": "1.65.1"
+  }
+}

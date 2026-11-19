@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ro">
+<head>
+  <meta charset="utf-8">
+  <title>Dispari din cadru</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <img src="icons/icon-48.png" alt="" width="28" height="28">
+    <h1>Dispari din cadru</h1>
+    <label class="switch" title="Pornit / oprit">
+      <input type="checkbox" id="enabled">
+      <span></span>
+    </label>
+  </header>
+
+  <section id="status" aria-live="polite">
+    <p id="status-line">Se citește starea…</p>
+    <div class="bar" id="plate-bar" hidden>
+      <div id="plate-fill"></div>
+    </div>
+    <p class="small" id="plate-text" hidden></p>
+  </section>
+
+  <section class="actions">
+    <button id="toggle" type="button">Dispari / revino</button>
+    <button id="relearn" type="button" class="secondary">Reînvață fundalul</button>
+  </section>
+
+  <section class="hint">
+    <p><strong>Gestul:</strong> vârful arătătorului și al mijlociului, lipite, la frunte, ținute o jumătate de secundă. Același gest te aduce înapoi.</p>
+    <p class="small" id="shortcut"></p>
+  </section>
+
+  <details>
+    <summary>Mai multe</summary>
+    <label class="row">
+      <input type="checkbox" id="otherSites">
+      <span>Și pe Zoom și Teams în browser <em>(neîncercat)</em></span>
+    </label>
+    <label class="row">
+      <input type="checkbox" id="debug">
+      <span>Arată punctele mâinii și zona frunții <em>(se vede și la ceilalți)</em></span>
+    </label>
+    <p class="small">După ce pornești sau oprești extensia, oprește și repornește camera în apel, ca schimbarea să se aplice.</p>
+    <p class="small">Imaginea camerei se prelucrează doar în browserul tău. Extensia nu trimite nimic nicăieri.</p>
+  </details>
+
+  <script type="module" src="src/popup.js"></script>
+</body>
+</html>

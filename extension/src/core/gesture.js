@@ -1,0 +1,142 @@
+// Detectorul gestului „două degete lipite la frunte”.
+// Logică pură: primește punctele MediaPipe și decide. Fără DOM, fără API-uri de Node.
+//
+// Toate distanțele se măsoară în spațiul pixelilor proporțional: x * aspect, y neschimbat.
+
+export const DEFAULTS = Object.freeze({
+  holdMs: 500, // cât trebuie ținut gestul valid până la declanșare
+  graceMs: 150, // pauză de detecție tolerată fără să se piardă ținerea
+  releaseMs: 300, // cât trebuie eliberat gestul înainte de o nouă declanșare
+  extendedRatio: 1.15, // deget întins: dist(încheietură, vârf) > ratio * dist(încheietură, PIP)
+  curledRatio: 1.05, // deget strâns: dist(încheietură, vârf) < ratio * dist(încheietură, PIP)
+  tipsTogetherRatio: 0.35, // vârfurile 8 și 12 lipite: dist(8, 12) < ratio * mărimea palmei
+  foreheadUp: 0.9, // centrul zonei frunții, în distanțe-între-ochi deasupra mijlocului ochilor
+  foreheadHalfWidth: 1.3, // semiaxa zonei pe direcția ochilor, în distanțe-între-ochi
+  foreheadHalfHeight: 0.8, // semiaxa zonei pe direcția „sus”, în distanțe-între-ochi
+});
+
+const WRIST = 0;
+const INDEX_PIP = 6;
+const INDEX_TIP = 8;
+const MIDDLE_MCP = 9;
+const MIDDLE_PIP = 10;
+const MIDDLE_TIP = 12;
+const RING_PIP = 14;
+const RING_TIP = 16;
+const PINKY_PIP = 18;
+const PINKY_TIP = 20;
+const HAND_POINTS = 21;
+
+const toPx = (p, aspect) => ({ x: p.x * aspect, y: p.y });
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const clamp01 = (v) => Math.min(1, Math.max(0, v));
+
+// Dacă mâna face gestul, întoarce mijlocul vârfurilor 8 și 12 (în pixeli proporționali); altfel null.
+function handTipsCenter(hand, aspect, o) {
+  if (!Array.isArray(hand) || hand.length < HAND_POINTS) return null;
+  const p = (i) => toPx(hand[i], aspect);
+  const wrist = p(WRIST);
+  const extended = (tip, pip) => dist(wrist, p(tip)) > o.extendedRatio * dist(wrist, p(pip));
+  const curled = (tip, pip) => dist(wrist, p(tip)) < o.curledRatio * dist(wrist, p(pip));
+
+  if (!extended(INDEX_TIP, INDEX_PIP) || !extended(MIDDLE_TIP, MIDDLE_PIP)) return null;
+  if (!curled(RING_TIP, RING_PIP) || !curled(PINKY_TIP, PINKY_PIP)) return null;
+
+  const palm = dist(wrist, p(MIDDLE_MCP));
+  const tipIndex = p(INDEX_TIP);
+  const tipMiddle = p(MIDDLE_TIP);
+  if (!(dist(tipIndex, tipMiddle) < o.tipsTogetherRatio * palm)) return null;
+
+  return { x: (tipIndex.x + tipMiddle.x) / 2, y: (tipIndex.y + tipMiddle.y) / 2 };
+}
+
+// Elipsa frunții, orientată după linia ochilor; „sus” merge dinspre gură spre ochi.
+export function foreheadZone(face, aspect, o = DEFAULTS) {
+  if (!face || !face.rightEye || !face.leftEye || !face.mouth) return null;
+  const right = toPx(face.rightEye, aspect);
+  const left = toPx(face.leftEye, aspect);
+  const mouth = toPx(face.mouth, aspect);
+  const d = dist(right, left);
+  if (!(d > 0)) return null;
+
+  const ux = (left.x - right.x) / d;
+  const uy = (left.y - right.y) / d;
+  const eyes = { x: (right.x + left.x) / 2, y: (right.y + left.y) / 2 };
+  let sx = -uy;
+  let sy = ux;
+  if (sx * (eyes.x - mouth.x) + sy * (eyes.y - mouth.y) < 0) {
+    sx = -sx;
+    sy = -sy;
+  }
+  return {
+    cx: eyes.x + sx * o.foreheadUp * d,
+    cy: eyes.y + sy * o.foreheadUp * d,
+    ux, uy, sx, sy,
+    a: o.foreheadHalfWidth * d,
+    b: o.foreheadHalfHeight * d,
+  };
+}
+
+function inZone(zone, pt) {
+  const dx = pt.x - zone.cx;
+  const dy = pt.y - zone.cy;
+  const u = (dx * zone.ux + dy * zone.uy) / zone.a;
+  const v = (dx * zone.sx + dy * zone.sy) / zone.b;
+  return u * u + v * v <= 1;
+}
+
+export function createGestureDetector(options = {}) {
+  const o = { ...DEFAULTS, ...options };
+  let armed;
+  let holdStart;
+  let lastValid;
+
+  function reset() {
+    armed = true; // false după o declanșare, până la eliberarea gestului
+    holdStart = null; // momentul primului cadru valid din ținerea curentă
+    lastValid = null; // momentul ultimului cadru valid
+  }
+  reset();
+
+  function poseOf(frame) {
+    const zone = foreheadZone(frame.face, frame.aspect, o);
+    if (!zone || !Array.isArray(frame.hands)) return null;
+    for (const hand of frame.hands) {
+      const tips = handTipsCenter(hand, frame.aspect, o);
+      // întoarce vârfurile în coordonate normalizate, ca la intrare
+      if (tips && inZone(zone, tips)) return { x: tips.x / frame.aspect, y: tips.y };
+    }
+    return null;
+  }
+
+  function update(frame) {
+    const t = frame.t;
+    const tip = poseOf(frame);
+    if (tip) {
+      if (!armed) {
+        if (lastValid !== null && t - lastValid >= o.releaseMs) {
+          armed = true;
+          holdStart = null;
+        } else {
+          lastValid = t;
+          return { pose: true, progress: 1, triggered: false, tip };
+        }
+      }
+      if (holdStart === null || t - lastValid > o.graceMs) holdStart = t;
+      lastValid = t;
+      const elapsed = t - holdStart;
+      if (elapsed >= o.holdMs) {
+        armed = false;
+        holdStart = null;
+        return { pose: true, progress: 1, triggered: true, tip };
+      }
+      return { pose: true, progress: clamp01(elapsed / o.holdMs), triggered: false, tip };
+    }
+
+    if (armed && holdStart !== null && t - lastValid > o.graceMs) holdStart = null;
+    const progress = armed && holdStart !== null ? clamp01((lastValid - holdStart) / o.holdMs) : 0;
+    return { pose: false, progress, triggered: false, tip: null };
+  }
+
+  return { update, reset };
+}

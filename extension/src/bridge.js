@@ -1,0 +1,52 @@
+// Lumea izolată a paginii: singurul loc de aici care vede API-urile extensiei.
+// Face două lucruri pentru hook.js (care rulează în lumea paginii și nu le vede):
+//   1. îi spune dacă extensia e pornită pe site-ul ăsta;
+//   2. pune în pagină iframe-ul extensiei, în care se prelucrează imaginea.
+(() => {
+  const EVT_ASK = 'ddc:intreaba';
+  const EVT_CFG = 'ddc:config';
+  const EVT_FRAME = 'ddc:cere-iframe';
+  const FRAME_ATTR = 'data-ddc-iframe';
+
+  const isMeet = location.hostname === 'meet.google.com';
+
+  function active(cfg) {
+    const on = cfg.enabled !== false;
+    return on && (isMeet || cfg.otherSites === true);
+  }
+
+  function answer(id) {
+    let sent = false;
+    const send = (value) => {
+      if (sent) return;
+      sent = true;
+      document.dispatchEvent(new CustomEvent(EVT_CFG, { detail: JSON.stringify({ id, active: value }) }));
+    };
+    try {
+      chrome.storage.local.get(['enabled', 'otherSites'], (cfg) => {
+        send(chrome.runtime.lastError ? false : active(cfg || {}));
+      });
+    } catch {
+      // extensia a fost reîncărcată sau scoasă cât pagina era deschisă
+      send(false);
+    }
+  }
+
+  document.addEventListener(EVT_ASK, (event) => answer(String(event.detail)));
+
+  document.addEventListener(EVT_FRAME, (event) => {
+    const token = String(event.detail);
+    try {
+      for (const old of document.querySelectorAll(`iframe[${FRAME_ATTR}]`)) old.remove();
+      const iframe = document.createElement('iframe');
+      iframe.src = chrome.runtime.getURL('frame.html');
+      iframe.setAttribute(FRAME_ATTR, token);
+      iframe.setAttribute('aria-hidden', 'true');
+      iframe.tabIndex = -1;
+      iframe.style.cssText = 'position:fixed;width:1px;height:1px;left:-10px;top:-10px;border:0;opacity:0;pointer-events:none;';
+      document.documentElement.appendChild(iframe);
+    } catch {
+      // fără iframe, hook.js lasă camera neatinsă
+    }
+  });
+})();

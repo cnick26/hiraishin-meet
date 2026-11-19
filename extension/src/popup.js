@@ -1,0 +1,95 @@
+// Fereastra mică a extensiei: pornit/oprit, comenzile și starea citită din
+// chrome.storage, unde o scrie pagina de prelucrare o dată pe secundă.
+
+const $ = (id) => document.getElementById(id);
+const FRESH_MS = 3500;
+
+const STATE_TEXT = {
+  present: 'Ești în cadru',
+  vanishing: 'Dispari…',
+  absent: 'Ești ascuns: ceilalți văd camera goală',
+  returning: 'Revii…',
+};
+
+async function load() {
+  const cfg = await chrome.storage.local.get(['enabled', 'otherSites', 'debug', 'status']);
+  $('enabled').checked = cfg.enabled !== false;
+  $('otherSites').checked = cfg.otherSites === true;
+  $('debug').checked = cfg.debug === true;
+  render(cfg.status, cfg.enabled !== false);
+
+  try {
+    const commands = await chrome.commands.getAll();
+    const c = commands.find((x) => x.name === 'comuta');
+    $('shortcut').textContent = c && c.shortcut
+      ? `De la tastatură: ${c.shortcut}.`
+      : 'Scurtătura de la tastatură se alege în chrome://extensions/shortcuts.';
+  } catch {
+    $('shortcut').textContent = '';
+  }
+}
+
+function render(status, enabled) {
+  const fresh = status && Date.now() - status.t < FRESH_MS;
+  const line = $('status-line');
+  const bar = $('plate-bar');
+  const text = $('plate-text');
+  $('toggle').disabled = !enabled || !fresh;
+  $('relearn').disabled = !enabled || !fresh;
+
+  if (!enabled) {
+    line.textContent = 'Oprită. Camera merge neatinsă.';
+    bar.hidden = true;
+    text.hidden = true;
+    return;
+  }
+  if (!fresh) {
+    line.textContent = 'Aștept o cameră pornită într-un apel.';
+    bar.hidden = true;
+    text.hidden = true;
+    return;
+  }
+  line.textContent = STATE_TEXT[status.state] || STATE_TEXT.present;
+  $('toggle').textContent = status.state === 'absent' ? 'Revino' : 'Dispari';
+  bar.hidden = false;
+  text.hidden = false;
+  $('plate-fill').style.width = `${status.coverage}%`;
+  const seen = [
+    status.person ? 'te văd' : 'nu văd pe nimeni',
+    status.face ? 'fața da' : 'fața nu',
+    status.hands ? `mâini: ${status.hands}` : 'nicio mână',
+  ].join(', ');
+  const advice = status.coverage < 85
+    ? ' Ieși două secunde din cadru ca să-l învăț pe tot.'
+    : '';
+  text.textContent = `Fundal învățat: ${status.coverage}%.${advice} Acum: ${seen}. ${status.fps} analize/s, ${status.width}×${status.height}.`;
+}
+
+function bindToggle(id, key) {
+  $(id).addEventListener('change', (e) => chrome.storage.local.set({ [key]: e.target.checked }));
+}
+
+bindToggle('enabled', 'enabled');
+bindToggle('otherSites', 'otherSites');
+bindToggle('debug', 'debug');
+
+$('toggle').addEventListener('click', () => {
+  chrome.storage.local.set({ cmd: { name: 'toggle', id: Date.now() } });
+});
+$('relearn').addEventListener('click', () => {
+  chrome.storage.local.set({ cmd: { name: 'relearn', id: Date.now() } });
+});
+
+chrome.storage.onChanged.addListener(async (changes, area) => {
+  if (area !== 'local') return;
+  if (changes.status || changes.enabled) {
+    const cfg = await chrome.storage.local.get(['enabled', 'status']);
+    render(cfg.status, cfg.enabled !== false);
+  }
+});
+setInterval(async () => {
+  const cfg = await chrome.storage.local.get(['enabled', 'status']);
+  render(cfg.status, cfg.enabled !== false);
+}, 1500);
+
+load();
