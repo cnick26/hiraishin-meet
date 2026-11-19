@@ -43,6 +43,7 @@
   const CROP_FAST_MS = 250;       // și cu o mână în cadru (urmează, poate, gestul)
   const CROP_REPLY_MS = 1500;     // cât aștept răspunsul la o măsurătoare
   const CROP_COPY_WIDTH = 640;    // lățimea copiei cu care se măsoară decuparea
+  const SHARED_KEEP = 4;          // câte cadre desenate țin pentru conductele care primesc același cadru al camerei
 
   const md = navigator.mediaDevices;
   if (!md || typeof md.getUserMedia !== 'function') return;
@@ -340,6 +341,7 @@
   function pipelineEnded() {
     link.livePipelines = Math.max(0, link.livePipelines - 1);
     if (link.livePipelines > 0) return;
+    clearShared();
     // nicio cameră pornită: după un timp, iframe-ul cu modelele lui e scos din pagină
     clearTimeout(link.idleTimer);
     link.idleTimer = setTimeout(() => { if (link.livePipelines === 0) unloadLink(); }, IDLE_UNLOAD_MS);
@@ -460,6 +462,57 @@
     });
   }
 
+  // ---- același cadru al camerei, desenat o singură dată ----
+  // O pagină poate ține două camere pornite deodată pe același dispozitiv (Teams o cere de două ori
+  // la fiecare pornire). Fiecare conductă primește atunci aceleași cadre, cu același timp; dacă
+  // fiecare și-ar trimite cadrul la iframe, iframe-ul ar lucra dublu și ieșirea ar scădea la jumătate.
+  // Cadrul desenat se ține deci după timp și mărime, iar conducta care vine a doua îl ia de aici.
+  // Tot așa, cât un cadru e la iframe, o conductă rămasă în urmă nu trimite altul: ia cadrul
+  // aflat în lucru, ca la iframe să fie mereu cel mult un cadru de desenat, ca la o singură cameră.
+  const shared = new Map();   // `${timestamp}|${lățime}x${înălțime}` -> { promise }
+  const drawing = new Map();  // `${lățime}x${înălțime}` -> cadrul aflat acum la iframe
+  // analiza din repaus e și ea una pe pagină, nu una pe conductă
+  const analysis = { busy: false, last: 0 };
+
+  function releaseShared(entry) {
+    entry.promise.then((made) => { if (made) { try { made.close(); } catch {} } });
+  }
+
+  function clearShared() {
+    for (const entry of shared.values()) releaseShared(entry);
+    shared.clear();
+    drawing.clear();
+  }
+
+  /** Cadrul desenat de iframe pentru cadrul ăsta al camerei, ca VideoFrame comun: nu se închide de cine îl primește. */
+  function drawShared(frame) {
+    const timestamp = frame.timestamp;
+    const size = `${frame.displayWidth}x${frame.displayHeight}`;
+    const key = `${timestamp}|${size}`;
+    const hit = shared.get(key) || drawing.get(size);
+    if (hit) return hit.promise;
+    const entry = { promise: null };
+    entry.promise = (async () => {
+      const bitmap = await toBitmap(frame);
+      // dacă pagina își prelucrează imaginea după noi, luminile se pun acolo, nu aici
+      const result = bitmap ? await sendFrame(bitmap, true, lateFlowing(), timestamp) : null;
+      if (!result) return null;
+      let made = null;
+      try { made = new VideoFrame(result, { timestamp, alpha: 'discard' }); } catch {}
+      try { result.close(); } catch {}
+      return made;
+    })();
+    drawing.set(size, entry);
+    entry.promise.finally(() => { if (drawing.get(size) === entry) drawing.delete(size); });
+    shared.set(key, entry);
+    while (shared.size > SHARED_KEEP) {
+      const [oldKey, old] = shared.entries().next().value;
+      shared.delete(oldKey);
+      releaseShared(old);
+    }
+    return entry.promise;
+  }
+
   // ---- un track de cameră, trecut pe aici ----
 
   const pipelines = new WeakMap(); // track dat paginii -> conducta lui
@@ -471,8 +524,6 @@
     const writer = generator.writable.getWriter();
     const faces = new Set(); // track-urile date paginii (cel dintâi și clonele lui)
     let stopped = false;
-    let analysing = false;
-    let lastAnalysis = 0;
     let lastOut = null;      // ultimul cadru desenat, ținut cât efectul e pornit
     let failingSince = 0;
     let writeErrors = 0;
@@ -576,15 +627,12 @@
             // efectul rulează: cadrul iese desenat
             const timestamp = frame.timestamp;
             const duration = frame.duration ?? undefined;
-            const bitmap = linked ? await toBitmap(frame) : null;
-            // dacă pagina își prelucrează imaginea după noi, luminile se pun acolo, nu aici
-            const result = bitmap ? await sendFrame(bitmap, true, lateFlowing(), timestamp) : null;
-            if (stopped) { if (result) { try { result.close(); } catch {} } frame.close(); break; }
+            const drawn = linked ? await drawShared(frame) : null;
+            if (stopped) { frame.close(); break; }
 
             let out = null;
-            if (result) {
-              try { out = new VideoFrame(result, { timestamp, duration, alpha: 'discard' }); } catch {}
-              try { result.close(); } catch {}
+            if (drawn) {
+              try { out = new VideoFrame(drawn, { timestamp, duration }); } catch {}
             }
             if (out) {
               frame.close();
@@ -621,10 +669,11 @@
           } else {
             // repaus: cadrul trece neatins; din când în când pleacă o copie la analiză
             dropLastOut();
+            if (shared.size) clearShared();
             const now = performance.now();
-            if (linked && !analysing && now - lastAnalysis >= (link.fast ? GAP_FAST_MS : GAP_SLOW_MS)) {
-              lastAnalysis = now;
-              analysing = true;
+            if (linked && !analysis.busy && now - analysis.last >= (link.fast ? GAP_FAST_MS : GAP_SLOW_MS)) {
+              analysis.last = now;
+              analysis.busy = true;
               // copia se face dintr-o clonă a cadrului, fiindcă originalul pleacă imediat spre pagină
               let copy = null;
               const copyTs = frame.timestamp;
@@ -634,9 +683,9 @@
                   .then((bitmap) => { try { copy.close(); } catch {} return bitmap ? sendFrame(bitmap, false, false, copyTs) : null; })
                   .then((result) => { if (result) result.close(); })
                   .catch(() => {})
-                  .finally(() => { analysing = false; });
+                  .finally(() => { analysis.busy = false; });
               } else {
-                analysing = false;
+                analysis.busy = false;
               }
             }
             await write(frame);

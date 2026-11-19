@@ -45,6 +45,9 @@ const shotsDir = path.resolve(opt('shots') || path.join(tmpDir, 'dupa-meet'));
 const useChrome = !args.includes('--chromium');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// „Cadrele curg”: pagina de probă își desenează singură fiecare cadru și proba îl mai citește o dată,
+// deci ritmul ei stă pe la 20-30 pe secundă și atinge uneori 19,9. Pragul întreabă dacă imaginea curge, nu cât de repede.
+const MIN_FPS = 15;
 let failed = 0;
 let passed = 0;
 const check = (name, ok, detail = '') => {
@@ -244,7 +247,7 @@ async function runVariant(variant) {
     if (variant === 'oprita') {
       check('cu extensia oprită, camera paginii e cea brută', ready.camera === 'MediaStreamTrack', ready.camera);
       const flow = await page.evaluate(() => window.__measure(2000));
-      check('cu extensia oprită, cadrele curg prin lanțul paginii', flow.fps >= 20 && flow.litFrames === 0, `${flow.fps.toFixed(1)} cadre/s`);
+      check('cu extensia oprită, cadrele curg prin lanțul paginii', flow.fps >= MIN_FPS && flow.litFrames === 0, `${flow.fps.toFixed(1)} cadre/s`);
       check('fără erori în consolă', errors.length === 0, errors.length ? [...new Set(errors)].slice(0, 3).join(' | ') : '0 erori');
       return;
     }
@@ -269,7 +272,7 @@ async function runVariant(variant) {
 
     await page.evaluate(() => window.__band());
     const rest = await page.evaluate(() => window.__measure(2000));
-    check('în repaus cadrele curg și peste verde nu e nimic', rest.fps >= 20 && rest.litFrames === 0, `${rest.fps.toFixed(1)} cadre/s, ${rest.litFrames} cadre cu lumini`);
+    check('în repaus cadrele curg și peste verde nu e nimic', rest.fps >= MIN_FPS && rest.litFrames === 0, `${rest.fps.toFixed(1)} cadre/s, ${rest.litFrames} cadre cu lumini`);
 
     await page.evaluate(() => window.__base());
     await toggle();
@@ -323,7 +326,7 @@ async function runVariant(variant) {
     else check('fără etaj, nici la revenire nu apar lumini peste verde', back.litFrames === 0);
     const after = await page.evaluate(() => window.__measure(2000));
     const bandIn = await page.evaluate(() => window.__band());
-    check('după revenire cadrele curg și peste verde nu e nimic', after.fps >= 20 && after.litFrames === 0, `${after.fps.toFixed(1)} cadre/s`);
+    check('după revenire cadrele curg și peste verde nu e nimic', after.fps >= MIN_FPS && after.litFrames === 0, `${after.fps.toFixed(1)} cadre/s`);
     if (video) check('în banda din mijloc omul a revenit', bandIn > 20, `diferență medie ${bandIn.toFixed(1)} din 255`);
 
     const stopped = await page.evaluate(async () => {
