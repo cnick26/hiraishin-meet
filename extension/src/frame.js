@@ -19,7 +19,7 @@ const FACE_HOLD_MS = 1000;      // cât mai e bună ultima față văzută (mân
 const FACE_EVERY = 3;           // fața se caută o dată la atâtea cadre analizate
 const SEG_EVERY_IDLE = 3;       // silueta, în repaus, la fel
 const STATUS_EVERY_MS = 1000;
-const EMPTY_HOLD_MS = 1000;     // cât trebuie să stea cadrul gol ca să fie salvat ca fundal
+const EMPTY_HOLD_MS = 800;      // cât trebuie să stea cadrul gol ca să fie salvat ca fundal
 const LIVE_MS = 2000;           // fila are camera pornită dacă a venit un cadru în ultimele 2 secunde
 const MAX_VIEWS = 3;            // câte mărimi de imagine țin minte deodată
 const ERRORS_BEFORE_RECOVERY = 10;
@@ -39,6 +39,7 @@ function post(msg, transfer, target = parentWindow, origin = parentOrigin) {
 }
 
 const config = { enabled: true, debug: false };
+let faceNow = false;            // ultima căutare a feței a găsit una
 const gesture = createGestureDetector();
 const effect = createEffectState({ outMs: EFFECT_MS.out, inMs: EFFECT_MS.in });
 
@@ -360,9 +361,9 @@ function process(bitmap, wantOutput) {
       person.safeBox = [person.x0 - 0.08, person.y0 - 0.08, person.x1 + 0.08, person.y1 + 0.08];
     }
     lightGain(view); // ține la zi culoarea medie a imaginii, pentru fundalul complet necunoscut
-    // cadru gol: nici siluetă, nici mână, nici față. Ținut o secundă, se fotografiază ca fundal
-    // și rămâne așa: cât stă omul în față, niciun pixel din el nu se mai rescrie.
-    const empty = person.area < 0.003 && lastHands.length === 0 && now - lastFaceAt > FACE_HOLD_MS;
+    // cadru gol: nici siluetă, nici mână, nici față la ultima căutare. Ținut așa aproape o secundă,
+    // se fotografiază ca fundal și rămâne: cât stă omul în față, niciun pixel din el nu se mai rescrie.
+    const empty = person.area < 0.003 && lastHands.length === 0 && !faceNow;
     if (!empty) {
       view.emptySince = 0;
       view.emptyTaken = false;
@@ -382,9 +383,10 @@ function process(bitmap, wantOutput) {
         view.emptyTaken = true;
       }
     } else if (!view.locked) {
-      // cât n-a ieșit niciodată din cadru, fundalul se adună din ce se vede pe lângă el.
-      // Fără corecție de lumină pe zona ascunsă: adunată în timp, pe 8 biți, o strica.
-      renderer.learnPlate(wantOutput ? 0.15 : 0.3, suspect ? person.safeBox : null);
+      // cât n-a ieșit niciodată din cadru, fundalul se adună din ce se vede pe lângă el, dar un
+      // punct odată aflat nu se mai rescrie (rata 0): altfel, ce scapă siluetei (un tricou alb pe
+      // perete alb, ce ține omul pe umăr) se scurge cadru după cadru în fundal și rămâne ca o fantomă.
+      renderer.learnPlate(0, suspect ? person.safeBox : null);
     }
     renderer.setMask(view.maskNow, view.maskW, view.maskH);
   }
@@ -392,8 +394,10 @@ function process(bitmap, wantOutput) {
   // mâna și fața
   const handResult = tasks.h.detectForVideo(bitmap, ts);
   lastHands = handResult.landmarks || [];
-  if (frameCount % FACE_EVERY === 0 || lastHands.length > 0 || !lastFace) {
+  // cât cadrul pare gol, fața se caută la fiecare analiză: de ea atârnă fotografia de fundal
+  if (frameCount % FACE_EVERY === 0 || lastHands.length > 0 || !lastFace || person.area < 0.003) {
     const found = pickFace(tasks.f.detectForVideo(bitmap, ts));
+    faceNow = !!found;
     if (found) { lastFace = found; lastFaceAt = now; }
   }
   const face = now - lastFaceAt <= FACE_HOLD_MS ? lastFace : null;
