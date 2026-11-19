@@ -10,6 +10,7 @@
 import { HandLandmarker, ImageSegmenter, FaceDetector } from '../vendor/tasks-vision/vision_bundle.mjs';
 import { createGestureDetector, foreheadZone, diagnose } from './core/gesture.js';
 import { createEffectState } from './core/states.js';
+import { fitCrop } from './core/crop.js';
 import { effectParams, EFFECT_MS } from './timeline.js';
 import { createRenderer } from './render.js';
 
@@ -47,6 +48,10 @@ function post(msg, transfer, target = parentWindow, origin = parentOrigin) {
 const config = { enabled: true, debug: false };
 let faceNow = false;            // ultima căutare a feței a găsit una
 let lateHow = '';               // cum a recunoscut pagina imaginea de după prelucrarea ei: 'ts', 'size' sau ''
+// Fețele găsite proaspăt în imaginea camerei, cu timpul cadrului lor: cu ele se compară fața din
+// imaginea ieșită din pagina de apel, ca să aflu cât a mărit și de unde a decupat pagina.
+const faceLog = [];             // { ts, at, face }
+let lastCrop = null;            // ultima decupare măsurată: { s, ox, oy }
 const gesture = createGestureDetector();
 const effect = createEffectState({ outMs: EFFECT_MS.out, inMs: EFFECT_MS.in });
 
@@ -345,8 +350,10 @@ function hasLights(p) {
  * @param {ImageBitmap} bitmap cadrul camerei
  * @param {boolean} wantOutput pagina așteaptă cadrul desenat
  * @param {boolean} split luminile se pun după pagina de apel: imaginea iese fără ele, iar ele separat
+ * @param {number|null} frameTs timpul cadrului camerei, cum îl vede și pagina
+ * @param {boolean} needFace fața se caută sigur în cadrul ăsta (urmează o măsurare a decupării)
  */
-function process(bitmap, wantOutput, split) {
+function process(bitmap, wantOutput, split, frameTs, needFace) {
   const now = performance.now();
   const gap = now - lastFrameAt;
   if (gap < 1000) sampleGap += (gap - sampleGap) * 0.2;
@@ -413,10 +420,17 @@ function process(bitmap, wantOutput, split) {
   const handResult = tasks.h.detectForVideo(bitmap, ts);
   lastHands = handResult.landmarks || [];
   // cât cadrul pare gol, fața se caută la fiecare analiză: de ea atârnă fotografia de fundal
-  if (frameCount % FACE_EVERY === 0 || lastHands.length > 0 || !lastFace || person.area < 0.003) {
+  if (frameCount % FACE_EVERY === 0 || lastHands.length > 0 || !lastFace || person.area < 0.003 || needFace) {
     const found = pickFace(tasks.f.detectForVideo(bitmap, ts));
     faceNow = !!found;
-    if (found) { lastFace = found; lastFaceAt = now; }
+    if (found) {
+      lastFace = found;
+      lastFaceAt = now;
+      if (typeof frameTs === 'number') {
+        faceLog.push({ ts: frameTs, at: now, face: found });
+        if (faceLog.length > 8) faceLog.shift();
+      }
+    }
   }
   const face = now - lastFaceAt <= FACE_HOLD_MS ? lastFace : null;
 
@@ -485,6 +499,8 @@ function writeStatus(now, state, view, w, h) {
     face: now - lastFaceAt <= FACE_HOLD_MS,
   };
   if (lateHow) status.late = lateHow;
+  // decuparea paginii de apel, cum a fost măsurată ultima oară: mărire, început pe lățime și pe înălțime
+  if (lateHow && lastCrop) status.crop = [lastCrop.s, lastCrop.ox, lastCrop.oy].map((v) => Math.round(v * 1000) / 1000);
   if (lastDiag) status.diag = lastDiag;
   // scrisul stării nu are voie să coste un cadru
   try { chrome.storage.local.set({ status }).catch(() => {}); } catch {}
@@ -519,10 +535,42 @@ async function recover(lastError) {
   }
 }
 
+// Imaginea ieșită din pagina de apel (o copie mică): îi caut fața și o compar cu fața din cadrul
+// camerei din care a fost făcută. Fără timp pe cadru (pagina și-a pus alții), cu cea mai proaspătă.
+function measureCrop(data) {
+  const bitmap = data.bitmap;
+  try {
+    if (!bitmap || !tasks || dead || recovering || !config.enabled || orphaned()) return { ok: false };
+    const now = performance.now();
+    let ref = null;
+    if (typeof data.ts === 'number') {
+      ref = faceLog.find((entry) => entry.ts === data.ts) || null;
+    } else {
+      const last = faceLog[faceLog.length - 1];
+      if (last && now - last.at < 150) ref = last;
+    }
+    if (!ref) return { ok: false };
+    const ts = Math.max(Math.round(now), lastTs + 1);
+    lastTs = ts;
+    const fit = fitCrop(ref.face, pickFace(tasks.f.detectForVideo(bitmap, ts)));
+    if (!fit) return { ok: false };
+    lastCrop = fit;
+    return { ok: true, s: fit.s, ox: fit.ox, oy: fit.oy };
+  } catch {
+    return { ok: false };
+  } finally {
+    try { if (bitmap) bitmap.close(); } catch {}
+  }
+}
+
 function onMessage(event) {
   const data = event.data;
   if (event.source !== parentWindow || !data || data.tag !== TAG) return;
   if (data.type === 'reset') { resetEffect(); return; }
+  if (data.type === 'late') {
+    post({ type: 'crop', ...measureCrop(data) }, [], event.source, event.origin);
+    return;
+  }
   if (data.type !== 'frame') return;
   const bitmap = data.bitmap;
   if (!dead && orphaned()) {
@@ -539,7 +587,8 @@ function onMessage(event) {
   let lastError = null;
   try {
     if (config.enabled && bitmap && tasks && !recovering && !dead) {
-      result = process(bitmap, data.wantOutput === true, data.split === true) || result;
+      result = process(bitmap, data.wantOutput === true, data.split === true,
+        typeof data.ts === 'number' ? data.ts : null, data.needFace === true) || result;
       errorsInRow = 0;
     }
   } catch (err) {

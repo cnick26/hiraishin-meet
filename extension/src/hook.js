@@ -39,6 +39,10 @@
   const LIGHTS_KEEP = 8;          // câte straturi de lumini țin, ca să-l potrivesc pe fiecare cu cadrul lui
   const LIGHTS_STALE_MS = 300;    // un strat mai vechi de atât nu se mai desenează
   const STAMPS_KEEP = 64;         // timpii câtor cadre date paginii țin minte
+  const CROP_SLOW_MS = 500;       // cât de des măsor decuparea paginii de apel, cu omul în cadru
+  const CROP_FAST_MS = 250;       // și cu o mână în cadru (urmează, poate, gestul)
+  const CROP_REPLY_MS = 1500;     // cât aștept răspunsul la o măsurătoare
+  const CROP_COPY_WIDTH = 640;    // lățimea copiei pe care se caută fața
 
   const md = navigator.mediaDevices;
   if (!md || typeof md.getUserMedia !== 'function') return;
@@ -129,6 +133,14 @@
     lights: [],              // straturi de lumini: { ts, bitmap | null, at }
     canvas: null,
     ctx: null,
+    // Pagina poate arăta doar o fereastră din cadrul camerei, mărită (încadrarea automată a lui
+    // Meet): `crop` spune care, ca luminile să cadă unde e omul în imaginea ei. Un punct p al
+    // camerei ajunge în imaginea paginii la (p − o) · s.
+    crop: { s: 1, ox: 0, oy: 0 },
+    cropAskedAt: 0,          // când am cerut ultima oară fața dintr-un cadru al camerei, pentru măsurat
+    cropTs: null,            // timpul acelui cadru: când iese din pagină, copia lui pleacă la măsurat
+    cropBusy: false,         // o măsurătoare e pe drum
+    cropTimer: 0,
   };
 
   const lateFlowing = () => late.lastCamAt > 0 && performance.now() - late.lastCamAt < LATE_FLOW_MS;
@@ -181,6 +193,56 @@
     return q[q.length - 1].bitmap;
   }
 
+  // Decuparea măsurată de iframe: apropiată de cea știută se netezește, depărtată o înlocuiește.
+  // (Aceeași regulă ca blendCrop din core/crop.js; scriptul ăsta nu poate importa module.)
+  function takeCrop(s, ox, oy) {
+    if (!(s >= 0.9 && s <= 4)) return;
+    const size = 1 / s;
+    if (!(ox > -0.08 && oy > -0.08 && ox + size < 1.08 && oy + size < 1.08)) return;
+    const c = late.crop;
+    const far = Math.abs(s - c.s) > 0.06 * c.s || Math.abs(ox - c.ox) > 0.03 || Math.abs(oy - c.oy) > 0.03;
+    const k = far ? 1 : 0.4;
+    c.s += (s - c.s) * k;
+    c.ox += (ox - c.ox) * k;
+    c.oy += (oy - c.oy) * k;
+    if (Math.abs(c.s - 1) < 0.03 && Math.abs(c.ox) < 0.012 && Math.abs(c.oy) < 0.012) { c.s = 1; c.ox = 0; c.oy = 0; }
+  }
+
+  // E vremea unei măsurători? Atunci cadrul ăsta al camerei pleacă spre iframe cu cererea ca
+  // fața să fie căutată sigur în el, iar timpul lui e ținut minte pentru când iese din pagină.
+  function wantCropFace(ts) {
+    if (!isMeet || link.hidden || late.cropBusy || !lateFlowing()) return false;
+    const now = performance.now();
+    if (now - late.cropAskedAt < (link.fast ? CROP_FAST_MS : CROP_SLOW_MS)) return false;
+    late.cropAskedAt = now;
+    late.cropTs = ts;
+    return true;
+  }
+
+  // o copie mică a cadrului ieșit din pagină pleacă la iframe, care îi caută fața
+  function measureCrop(frame) {
+    if (!link.target || link.state !== 'ready' || !link.enabled) { late.cropTs = null; return; }
+    const ts = late.how === 'ts' ? frame.timestamp : null;
+    late.cropTs = null;
+    let copy = null;
+    try { copy = frame.clone(); } catch {}
+    if (!copy) return;
+    late.cropBusy = true;
+    clearTimeout(late.cropTimer);
+    late.cropTimer = setTimeout(() => { late.cropBusy = false; }, CROP_REPLY_MS);
+    const height = Math.max(1, Math.round(CROP_COPY_WIDTH * copy.displayHeight / copy.displayWidth));
+    createImageBitmap(copy, { resizeWidth: CROP_COPY_WIDTH, resizeHeight: height, resizeQuality: 'low' })
+      .then((bitmap) => {
+        try {
+          link.target.postMessage({ tag: TAG, type: 'late', bitmap, ts }, link.origin, [bitmap]);
+        } catch {
+          closeBitmap(bitmap);
+          late.cropBusy = false;
+        }
+      }, () => { late.cropBusy = false; })
+      .finally(() => { try { copy.close(); } catch {} });
+  }
+
   // cadrul paginii cu luminile puse peste el (stratul vine cu transparența lui)
   function drawLights(frame, lights) {
     const w = frame.displayWidth;
@@ -194,7 +256,15 @@
       ctx.globalCompositeOperation = 'copy';
       ctx.drawImage(frame, 0, 0, w, h);
       ctx.globalCompositeOperation = 'source-over';
-      ctx.drawImage(lights, 0, 0, w, h);
+      const c = late.crop;
+      if (c.s === 1 && c.ox === 0 && c.oy === 0) {
+        ctx.drawImage(lights, 0, 0, w, h);
+      } else {
+        // din stratul făcut pe cadrul camerei se ia aceeași fereastră pe care o arată pagina
+        const lw = lights.width;
+        const lh = lights.height;
+        ctx.drawImage(lights, c.ox * lw, c.oy * lh, lw / c.s, lh / c.s, 0, 0, w, h);
+      }
       return new VideoFrame(late.canvas, { timestamp: frame.timestamp, duration: frame.duration ?? undefined });
     } catch {
       return null;
@@ -321,6 +391,10 @@
       // comandă dată din fereastra extensiei sau de la tastatură: efectul începe cu cadrul următor
       if (data.mode === 'fx' || data.mode === 'pass') link.mode = data.mode;
       link.hidden = data.hidden === true;
+    } else if (data.type === 'crop') {
+      clearTimeout(late.cropTimer);
+      late.cropBusy = false;
+      if (data.ok === true) takeCrop(Number(data.s), Number(data.ox), Number(data.oy));
     } else if (data.type === 'result') {
       const p = link.pending.get(data.id);
       if (!p) {
@@ -345,7 +419,7 @@
    * Trimite un cadru iframe-ului. Promisiunea dă imaginea prelucrată sau null.
    * Cu `split`, luminile efectului vin separat și se țin pentru etajul de după pagina de apel.
    */
-  function sendFrame(bitmap, wantOutput, split = false, ts = 0) {
+  function sendFrame(bitmap, wantOutput, split = false, ts = null) {
     return new Promise((resolve) => {
       if (!link.target) {
         try { bitmap.close(); } catch {}
@@ -361,7 +435,8 @@
       link.pending.set(id, { resolve, timer, split, ts });
       try {
         link.target.postMessage(
-          { tag: TAG, type: 'frame', id, bitmap, wantOutput, split, late: lateFlowing() ? late.how : '', width: bitmap.width, height: bitmap.height },
+          { tag: TAG, type: 'frame', id, bitmap, wantOutput, split, ts, needFace: wantCropFace(ts),
+            late: lateFlowing() ? late.how : '', width: bitmap.width, height: bitmap.height },
           link.origin, [bitmap]);
       } catch {
         link.pending.delete(id);
@@ -555,10 +630,11 @@
               analysing = true;
               // copia se face dintr-o clonă a cadrului, fiindcă originalul pleacă imediat spre pagină
               let copy = null;
+              const copyTs = frame.timestamp;
               try { copy = frame.clone(); } catch {}
               if (copy) {
                 toBitmap(copy)
-                  .then((bitmap) => { try { copy.close(); } catch {} return bitmap ? sendFrame(bitmap, false) : null; })
+                  .then((bitmap) => { try { copy.close(); } catch {} return bitmap ? sendFrame(bitmap, false, false, copyTs) : null; })
                   .then((result) => { if (result) result.close(); })
                   .catch(() => {})
                   .finally(() => { analysing = false; });
@@ -700,6 +776,7 @@
         try {
           if (isCameraFrame(frame)) {
             late.lastCamAt = performance.now();
+            if (late.cropTs !== null && !late.cropBusy && (late.how !== 'ts' || frame.timestamp === late.cropTs)) measureCrop(frame);
             const lights = pickLights(frame.timestamp);
             const drawn = lights ? drawLights(frame, lights) : null;
             if (drawn) {
