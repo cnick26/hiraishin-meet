@@ -53,6 +53,9 @@ function post(msg, transfer, target = parentWindow, origin = parentOrigin) {
 }
 
 const config = { enabled: true, debug: false };
+// Fila în care stă iframe-ul: starea și comenzile sunt ale ei, nu ale altor file cu apel deschis.
+// 0 = nu s-a putut afla; atunci starea se scrie la `status:0`.
+let tabId = 0;
 let faceNow = false;            // ultima căutare a feței a găsit una
 let lateHow = '';               // cum a recunoscut pagina imaginea de după prelucrarea ei: 'ts', 'size' sau ''
 // Ultimele imagini trimise paginii de apel, cu timpul cadrului lor: cu ele se compară imaginea ieșită
@@ -145,7 +148,21 @@ function adoptTasks(made) {
   personIndex = labels.findIndex((l) => /person|selfie|foreground|human/i.test(l));
 }
 
+// Pagina extensiei pusă ca iframe într-o filă își află fila direct; dacă nu, o spune service worker-ul.
+async function findTabId() {
+  try {
+    const tab = await chrome.tabs.getCurrent();
+    if (tab && Number.isInteger(tab.id)) return tab.id;
+  } catch {}
+  try {
+    const answer = await chrome.runtime.sendMessage({ type: 'tab-id' });
+    if (answer && Number.isInteger(answer.tab)) return answer.tab;
+  } catch {}
+  return 0;
+}
+
 async function init() {
+  tabId = await findTabId();
   const stored = await chrome.storage.local.get(['enabled', 'debug']);
   config.enabled = stored.enabled !== false;
   config.debug = stored.debug === true;
@@ -181,7 +198,9 @@ function onStorageChanged(changes, area) {
   }
   if (changes.debug) config.debug = changes.debug.newValue === true;
   if (changes.cmd && changes.cmd.newValue) {
-    // comenzile sunt pentru fila în care merge camera acum, nu pentru una rămasă deschisă
+    // comenzile sunt pentru fila în care merge camera acum, nu pentru una rămasă deschisă,
+    // și doar pentru fila căreia i-au fost date
+    if (changes.cmd.newValue.tab !== tabId) return;
     const live = performance.now() - lastFrameAt < LIVE_MS;
     if (!config.enabled || !live) return;
     const name = changes.cmd.newValue.name;
@@ -681,7 +700,7 @@ function writeStatus(now, state, view, w, h) {
   }
   if (lastDiag) status.diag = lastDiag;
   // scrisul stării nu are voie să coste un cadru
-  try { chrome.storage.local.set({ status }).catch(() => {}); } catch {}
+  try { chrome.storage.local.set({ [`status:${tabId}`]: status }).catch(() => {}); } catch {}
 }
 
 // ---- când prelucrarea se rupe ----
@@ -690,7 +709,7 @@ function giveUp(reason) {
   dead = true;
   resetEffect();
   try {
-    chrome.storage.local.set({ status: { t: Date.now(), error: String(reason).slice(0, 200) } }).catch(() => {});
+    chrome.storage.local.set({ [`status:${tabId}`]: { t: Date.now(), error: String(reason).slice(0, 200) } }).catch(() => {});
   } catch {}
   post({ type: 'failed' });
 }

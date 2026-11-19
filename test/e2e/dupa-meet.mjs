@@ -211,8 +211,21 @@ async function runVariant(variant) {
     await control.goto(`chrome-extension://${extensionId}/popup.html`);
     const enabled = variant !== 'oprita';
     await control.evaluate((on) => chrome.storage.local.set({ enabled: on, debug: false }), enabled);
-    const status = () => control.evaluate(() => chrome.storage.local.get('status').then((r) => r.status || {}));
-    const toggle = () => control.evaluate(() => chrome.storage.local.set({ cmd: { name: 'toggle', id: Date.now() } }));
+    // fiecare filă își scrie starea la `status:<idFilă>`: iau pe cea mai proaspătă, cu id-ul filei în `tab`
+    const readStatus = () => control.evaluate(async () => {
+      const all = await chrome.storage.local.get(null);
+      let best = null;
+      for (const [key, value] of Object.entries(all)) {
+        if (key.startsWith('status:') && value && (!best || value.t > best.t)) best = { ...value, tab: Number(key.slice(7)) };
+      }
+      return best;
+    });
+    const status = async () => (await readStatus()) || {};
+    // comanda se dă filei care și-a scris starea (pagina de probă e singura cu cameră)
+    const toggle = async () => {
+      const tab = (await readStatus())?.tab;
+      await control.evaluate((tab) => chrome.storage.local.set({ cmd: { name: 'toggle', id: Date.now(), tab } }), tab);
+    };
 
     await context.route('https://meet.google.com/**', (r) => r.fulfill({
       status: 200, contentType: 'text/html; charset=utf-8', body: pageHtml(variant),

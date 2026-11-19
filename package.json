@@ -9,6 +9,7 @@
     "test": "node --test test/unit/*.test.mjs",
     "test:e2e": "node test/e2e/run.mjs",
     "test:dupa-meet": "node test/e2e/dupa-meet.mjs",
+    "test:reincarcare": "node test/e2e/reincarcare.mjs",
     "zip": "node scripts/build.mjs && node scripts/zip.mjs"
   },
   "devDependencies": {

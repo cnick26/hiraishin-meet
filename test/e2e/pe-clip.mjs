@@ -107,7 +107,15 @@ async function main() {
     const control = await context.newPage();
     await control.goto(`chrome-extension://${extensionId}/popup.html`);
     await control.evaluate(() => chrome.storage.local.set({ enabled: true, debug: false }));
-    const readStatus = () => control.evaluate(() => chrome.storage.local.get('status').then((r) => r.status || null));
+    // fiecare filă își scrie starea la `status:<idFilă>`: iau pe cea mai proaspătă, cu id-ul filei în `tab`
+    const readStatus = () => control.evaluate(async () => {
+      const all = await chrome.storage.local.get(null);
+      let best = null;
+      for (const [key, value] of Object.entries(all)) {
+        if (key.startsWith('status:') && value && (!best || value.t > best.t)) best = { ...value, tab: Number(key.slice(7)) };
+      }
+      return best;
+    });
 
     await context.route('https://meet.google.com/**', (r) => r.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: PAGE }));
     const page = await context.newPage();

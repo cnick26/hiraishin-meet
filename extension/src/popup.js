@@ -1,5 +1,5 @@
-// Fereastra mică a extensiei: pornit/oprit, comenzile și starea citită din
-// chrome.storage, unde o scrie pagina de prelucrare o dată pe secundă.
+// Fereastra mică a extensiei: pornit/oprit, comenzile și starea filei active, citită din
+// chrome.storage, unde o scrie pagina de prelucrare a fiecărei file o dată pe secundă (`status:<idFilă>`).
 
 const $ = (id) => document.getElementById(id);
 const FRESH_MS = 3500;
@@ -18,12 +18,33 @@ const PHOTO_TEXT = {
   stale: 'Imaginea camerei goale nu mai e bună (s-a mișcat camera sau s-a schimbat lumina). Ieși iar două secunde din cadru.',
 };
 
+let tabId = null;
+
+// Fila căreia îi arată fereastra: cea activă din fereastra curentă; cu `?tab=<id>` în adresă (cum o
+// deschid probele, ca filă obișnuită) e cea din adresă.
+async function findTab() {
+  const wanted = new URLSearchParams(location.search).get('tab');
+  if (wanted !== null && Number.isInteger(Number(wanted))) return Number(wanted);
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  return tab ? tab.id : null;
+}
+
+// Starea filei ei și, separat, dacă altă filă scrie acum una proaspătă.
+async function refresh() {
+  const all = await chrome.storage.local.get(null);
+  const status = tabId === null ? undefined : all[`status:${tabId}`];
+  const otherFresh = Object.entries(all).some(([key, value]) => key.startsWith('status:') && key !== `status:${tabId}`
+    && value && !value.error && Date.now() - value.t < FRESH_MS);
+  render(status, all.enabled !== false, otherFresh);
+}
+
 async function load() {
-  const cfg = await chrome.storage.local.get(['enabled', 'otherSites', 'debug', 'status']);
+  tabId = await findTab();
+  const cfg = await chrome.storage.local.get(['enabled', 'otherSites', 'debug']);
   $('enabled').checked = cfg.enabled !== false;
   $('otherSites').checked = cfg.otherSites === true;
   $('debug').checked = cfg.debug === true;
-  render(cfg.status, cfg.enabled !== false);
+  await refresh();
 
   try {
     const commands = await chrome.commands.getAll();
@@ -36,7 +57,7 @@ async function load() {
   }
 }
 
-function render(status, enabled) {
+function render(status, enabled, otherFresh) {
   const fresh = status && !status.error && Date.now() - status.t < FRESH_MS;
   const line = $('status-line');
   const text = $('plate-text');
@@ -58,7 +79,9 @@ function render(status, enabled) {
     return;
   }
   if (!fresh) {
-    line.textContent = 'Aștept o cameră pornită într-un apel.';
+    line.textContent = otherFresh
+      ? 'În fila asta nu merge nicio cameră prin extensie. Camera merge în altă filă.'
+      : 'Aștept o cameră pornită într-un apel.';
     text.hidden = true;
     return;
   }
@@ -94,23 +117,18 @@ bindToggle('enabled', 'enabled');
 bindToggle('otherSites', 'otherSites');
 bindToggle('debug', 'debug');
 
-$('toggle').addEventListener('click', () => {
-  chrome.storage.local.set({ cmd: { name: 'toggle', id: Date.now() } });
-});
-$('relearn').addEventListener('click', () => {
-  chrome.storage.local.set({ cmd: { name: 'relearn', id: Date.now() } });
-});
+function sendCommand(name) {
+  if (tabId === null) return;
+  chrome.storage.local.set({ cmd: { name, id: Date.now(), tab: tabId } });
+}
+$('toggle').addEventListener('click', () => sendCommand('toggle'));
+$('relearn').addEventListener('click', () => sendCommand('relearn'));
 
-chrome.storage.onChanged.addListener(async (changes, area) => {
+chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
-  if (changes.status || changes.enabled) {
-    const cfg = await chrome.storage.local.get(['enabled', 'status']);
-    render(cfg.status, cfg.enabled !== false);
-  }
+  if (changes[`status:${tabId}`] || changes.enabled) refresh();
 });
-setInterval(async () => {
-  const cfg = await chrome.storage.local.get(['enabled', 'status']);
-  render(cfg.status, cfg.enabled !== false);
-}, 1500);
+// ce scriu alte file (pentru rândul „camera merge în altă filă”) se vede la interval, nu la fiecare schimbare
+setInterval(refresh, 1500);
 
 load();

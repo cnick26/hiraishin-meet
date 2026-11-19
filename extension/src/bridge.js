@@ -27,28 +27,9 @@
     return on && (isMeet || cfg.otherSites === true);
   }
 
-  function answer(id) {
-    let sent = false;
-    const send = (value) => {
-      if (sent) return;
-      sent = true;
-      document.dispatchEvent(new CustomEvent(EVT_CFG, { detail: JSON.stringify({ id, active: value }) }));
-    };
-    try {
-      chrome.storage.local.get(['enabled', 'otherSites'], (cfg) => {
-        send(chrome.runtime.lastError ? false : active(cfg || {}));
-      });
-    } catch {
-      // extensia a fost reîncărcată sau scoasă cât pagina era deschisă
-      send(false);
-    }
-  }
-
-  document.addEventListener(EVT_ASK, (event) => answer(String(event.detail)));
-
-  // Aceeași întrebare, cu răspuns pe loc (fără așteptare), din setările citite la încărcare și
-  // ținute la zi. hook.js are nevoie de el în clipa în care pagina își face un generator video.
-  // `null` = setările încă n-au fost citite.
+  // Setările ținute la zi din storage cât legătura cu extensia e vie; `null` = încă n-au fost citite.
+  // După o reîncărcare a extensiei storage nu mai răspunde, iar camerele pornite de atunci se
+  // hotărăsc după ultimele setări citite, nu după „oprit”.
   let known = null;
   try {
     chrome.storage.local.get(['enabled', 'otherSites'], (cfg) => {
@@ -60,6 +41,29 @@
       if (changes.otherSites) known.otherSites = changes.otherSites.newValue;
     });
   } catch {}
+
+  function answer(id) {
+    let sent = false;
+    const send = (value) => {
+      if (sent) return;
+      sent = true;
+      document.dispatchEvent(new CustomEvent(EVT_CFG, { detail: JSON.stringify({ id, active: value }) }));
+    };
+    try {
+      chrome.storage.local.get(['enabled', 'otherSites'], (cfg) => {
+        if (!chrome.runtime.lastError) send(active(cfg || {}));
+        else send(known ? active(known) : false);
+      });
+    } catch {
+      // extensia a fost reîncărcată sau scoasă cât pagina era deschisă
+      send(known ? active(known) : false);
+    }
+  }
+
+  document.addEventListener(EVT_ASK, (event) => answer(String(event.detail)));
+
+  // Aceeași întrebare, cu răspuns pe loc (fără așteptare), din setările de mai sus. hook.js are
+  // nevoie de el în clipa în care pagina își face un generator video.
   document.addEventListener(EVT_NOW, (event) => {
     const detail = JSON.stringify({ id: String(event.detail), active: known ? active(known) : null });
     document.dispatchEvent(new CustomEvent(EVT_NOW_ANSWER, { detail }));
