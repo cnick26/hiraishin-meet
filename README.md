@@ -86,7 +86,7 @@ Pragurile (cât de lipite degetele, cât de mare zona frunții, cât se ține) s
 - **Nu ascunde sunetul.** Microfonul rămâne neatins: ceilalți te aud în continuare.
 - **Nu are sunet de efect.**
 - **Nu șterge umbra și reflexia ta.** Ce se vede din tine în afara siluetei (umbra pe perete, reflexia într-un geam) rămâne în imagine.
-- **Fundalul e o fotografie, nu o imagine vie.** Cât ești ascuns, ceilalți văd cadrul gol salvat, nemișcat: cine trece prin spatele tău nu apare, iar dacă se schimbă lumina din cameră, fotografia rămâne cum era până ieși iar din cadru sau apeși „Reînvață fundalul”. (Dacă n-ai ieșit niciodată din cadru, fundalul se împrospătează doar în zonele în care extensia nu vede niciun om.)
+- **Fundalul e o fotografie, nu o imagine vie.** Cât ești ascuns, ceilalți văd cadrul gol salvat, nemișcat: cine trece prin spatele tău nu apare, iar dacă se schimbă lumina din cameră, fotografia rămâne cum era până ieși iar din cadru sau apeși „Reînvață fundalul”. (Dacă n-ai ieșit niciodată din cadru, fundalul adunat pe lângă tine se completează doar unde lipsea; ce a fost prins o dată rămâne așa, cu tot cu ce era atunci în imagine.)
 - **Dacă fundalul nu e învățat deloc** (de pildă stai foarte aproape și acoperi toată imaginea), cât ești ascuns se vede o culoare plină, nu camera goală.
 - **Consumă cât e pornită.** Cât merge camera, extensia caută mâna în imagine de 7-8 ori pe secundă (de vreo 15, cât e o mână în cadru), chiar dacă nu faci gestul. Pe un laptop pe baterie se simte. Cât nu ai nevoie de ea, oprește-o din comutator.
 - **Nu stinge camera dacă pagina o lasă pornită fără s-o oprească.** O pagină care renunță la cameră fără s-o oprească explicit o lasă aprinsă până închizi fila. Meet o oprește explicit.
