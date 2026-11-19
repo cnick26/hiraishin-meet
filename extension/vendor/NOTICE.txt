@@ -1,0 +1,3 @@
+This folder contains MediaPipe Tasks Vision 0.10.35, licensed under Apache-2.0 (see tasks-vision/LICENSE.txt).
+Copyright The MediaPipe Authors. Source: https://github.com/google-ai-edge/mediapipe
+The models in extension/models/ come from the same source and are also licensed under Apache-2.0.
