@@ -349,7 +349,8 @@ function process(bitmap, wantOutput) {
   renderer.setFrame(bitmap);
 
   // silueta și fundalul gol
-  const doSeg = wantOutput || active || view.frames % SEG_EVERY_IDLE === 0 || !person.seen;
+  // cât cadrul pare gol, silueta se caută la fiecare analiză: fotografia de fundal se sprijină pe ea
+  const doSeg = wantOutput || active || view.frames % SEG_EVERY_IDLE === 0 || !person.seen || view.emptySince > 0;
   if (doSeg && segment(view, bitmap, ts)) {
     // o cădere bruscă a siluetei cât omul e ascuns e, cel mai probabil, o detecție ratată:
     // atunci, în locul unde stătea el nu adun fundal, ca să nu apară în imagine
@@ -370,9 +371,16 @@ function process(bitmap, wantOutput) {
     }
     renderer.setMask(view.maskHeld, view.maskW, view.maskH);
     if (empty && !view.emptyTaken && now - view.emptySince >= EMPTY_HOLD_MS) {
+      // fotografia se ia pe tot cadrul, fără nicio mască: urma siluetei din analizele dinainte
+      // (maskHeld) se stinge abia în câteva secunde și ar lăsa nefotografiat locul pe unde a ieșit omul
+      view.maskHeld.fill(0);
+      renderer.setMask(view.maskHeld, view.maskW, view.maskH);
       renderer.learnPlate(1);
-      view.locked = true;
-      view.emptyTaken = true;
+      // „salvat” doar dacă fundalul e într-adevăr întreg; altfel se încearcă din nou la analiza următoare
+      if (renderer.plateCoverage() >= 0.99) {
+        view.locked = true;
+        view.emptyTaken = true;
+      }
     } else if (!view.locked) {
       // cât n-a ieșit niciodată din cadru, fundalul se adună din ce se vede pe lângă el.
       // Fără corecție de lumină pe zona ascunsă: adunată în timp, pe 8 biți, o strica.
