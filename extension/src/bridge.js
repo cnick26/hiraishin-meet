@@ -7,6 +7,8 @@
   const EVT_CFG = 'ddc:config';
   const EVT_FRAME = 'ddc:cere-iframe';
   const FRAME_ATTR = 'data-ddc-iframe';
+  const EVT_NOW = 'ddc:acum';
+  const EVT_NOW_ANSWER = 'ddc:acum-raspuns';
 
   const isMeet = location.hostname === 'meet.google.com';
   // Adresa se ia acum, cât scriptul e încă legat de extensie. Dacă extensia e reîncărcată cu
@@ -38,6 +40,25 @@
   }
 
   document.addEventListener(EVT_ASK, (event) => answer(String(event.detail)));
+
+  // Aceeași întrebare, cu răspuns pe loc (fără așteptare), din setările citite la încărcare și
+  // ținute la zi. hook.js are nevoie de el în clipa în care pagina își face un generator video.
+  // `null` = setările încă n-au fost citite.
+  let known = null;
+  try {
+    chrome.storage.local.get(['enabled', 'otherSites'], (cfg) => {
+      if (!chrome.runtime.lastError) known = cfg || {};
+    });
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== 'local' || !known) return;
+      if (changes.enabled) known.enabled = changes.enabled.newValue;
+      if (changes.otherSites) known.otherSites = changes.otherSites.newValue;
+    });
+  } catch {}
+  document.addEventListener(EVT_NOW, (event) => {
+    const detail = JSON.stringify({ id: String(event.detail), active: known ? active(known) : null });
+    document.dispatchEvent(new CustomEvent(EVT_NOW_ANSWER, { detail }));
+  });
 
   document.addEventListener(EVT_FRAME, (event) => {
     const token = String(event.detail);

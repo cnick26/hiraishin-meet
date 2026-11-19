@@ -18,6 +18,8 @@
   const EVT_ASK = 'ddc:intreaba';
   const EVT_CFG = 'ddc:config';
   const EVT_FRAME = 'ddc:cere-iframe';
+  const EVT_NOW = 'ddc:acum';
+  const EVT_NOW_ANSWER = 'ddc:acum-raspuns';
   const FRAME_ATTR = 'data-ddc-iframe';
   const TAG = 'ddc';
 
@@ -33,6 +35,10 @@
   const RELINK_TRIES = 6;         // de câte ori îl mai cer dacă nu se încarcă
   const LOAD_TIMEOUT_MS = 30000;  // cât aștept iframe-ul să-și încarce modelele
   const IDLE_UNLOAD_MS = 60000;   // fără nicio cameră pornită, iframe-ul e scos din pagină
+  const LATE_FLOW_MS = 500;       // etajul de după pagina de apel „curge” dacă a trecut un cadru de-al camerei în ultima jumătate de secundă
+  const LIGHTS_KEEP = 8;          // câte straturi de lumini țin, ca să-l potrivesc pe fiecare cu cadrul lui
+  const LIGHTS_STALE_MS = 300;    // un strat mai vechi de atât nu se mai desenează
+  const STAMPS_KEEP = 64;         // timpii câtor cadre date paginii țin minte
 
   const md = navigator.mediaDevices;
   if (!md || typeof md.getUserMedia !== 'function') return;
@@ -40,6 +46,8 @@
       typeof window.MediaStreamTrackGenerator !== 'function') return;
 
   const isMeet = location.hostname === 'meet.google.com';
+  const NativeProcessor = window.MediaStreamTrackProcessor;
+  const NativeGenerator = window.MediaStreamTrackGenerator;
   const nativeGetUserMedia = MediaDevices.prototype.getUserMedia;
   const nativeStreamClone = MediaStream.prototype.clone;
   const nativeTrackStop = MediaStreamTrack.prototype.stop;
@@ -66,6 +74,22 @@
     });
   }
 
+  // Aceeași întrebare, cu răspuns pe loc: true, false sau null (bridge.js încă nu și-a citit setările).
+  function activeNow() {
+    let answer = null;
+    const id = `n${++askCounter}`;
+    const onAnswer = (event) => {
+      try {
+        const data = JSON.parse(event.detail);
+        if (data.id === id) answer = data.active;
+      } catch {}
+    };
+    document.addEventListener(EVT_NOW_ANSWER, onAnswer);
+    try { document.dispatchEvent(new CustomEvent(EVT_NOW, { detail: id })); } catch {}
+    document.removeEventListener(EVT_NOW_ANSWER, onAnswer);
+    return answer === true || answer === false ? answer : null;
+  }
+
   // ---- legătura cu iframe-ul extensiei ----
 
   const link = {
@@ -88,6 +112,95 @@
     livePipelines: 0,
   };
 
+  // ---- etajul de după pagina de apel (doar pe Meet) ----
+  // Meet își trece imaginea camerei prin prelucrarea lui (fundal virtual, estompare) și o scrie
+  // într-un generator al lui; de acolo pleacă și imaginea proprie, și cea trimisă celorlalți.
+  // Luminile efectului desenate la cameră ar fi tăiate de fundalul lui, așa că se pun după el,
+  // peste cadrele care ies din acel generator. Starea de mai jos ține legătura dintre cele două etaje.
+  const late = {
+    pipelines: 0,            // generatoare ale paginii prin care trec cadre pe aici
+    lastCamAt: 0,            // când a trecut ultima oară un cadru recunoscut ca venind din camera noastră
+    how: '',                 // cum a fost recunoscut: 'ts' (același timp ca la cameră) sau 'size' (aceeași mărime)
+    pageReadsCamera: false,  // pagina și-a pus un cititor pe imaginea dată de noi
+    stamps: new Set(),       // timpii ultimelor cadre date paginii
+    stampRing: [],
+    camW: 0,
+    camH: 0,
+    lights: [],              // straturi de lumini: { ts, bitmap | null, at }
+    canvas: null,
+    ctx: null,
+  };
+
+  const lateFlowing = () => late.lastCamAt > 0 && performance.now() - late.lastCamAt < LATE_FLOW_MS;
+
+  // ține minte timpul și mărimea fiecărui cadru dat paginii, ca să-l recunosc când iese din prelucrarea ei
+  function noteCameraFrame(frame) {
+    const ts = frame.timestamp;
+    late.camW = frame.displayWidth;
+    late.camH = frame.displayHeight;
+    if (late.stamps.has(ts)) return;
+    late.stamps.add(ts);
+    late.stampRing.push(ts);
+    if (late.stampRing.length > STAMPS_KEEP) late.stamps.delete(late.stampRing.shift());
+  }
+
+  function isCameraFrame(frame) {
+    if (late.stamps.has(frame.timestamp)) { late.how = 'ts'; return true; }
+    // pagina își pune alți timpi pe cadre: rămâne mărimea, și doar dacă pagina chiar ne citește camera
+    if (late.how !== 'ts' && late.pageReadsCamera && late.camW > 0 &&
+        frame.displayWidth === late.camW && frame.displayHeight === late.camH) {
+      late.how = 'size';
+      return true;
+    }
+    return false;
+  }
+
+  function closeBitmap(bitmap) {
+    if (bitmap) { try { bitmap.close(); } catch {} }
+  }
+
+  function clearLights() {
+    for (const entry of late.lights) closeBitmap(entry.bitmap);
+    late.lights.length = 0;
+  }
+
+  // un strat pe cadru desenat; `null` înseamnă „cadrul ăsta nu are lumini”
+  function pushLights(ts, bitmap) {
+    late.lights.push({ ts, bitmap, at: performance.now() });
+    while (late.lights.length > LIGHTS_KEEP) closeBitmap(late.lights.shift().bitmap);
+  }
+
+  // stratul făcut din același cadru al camerei (sau din cel mai apropiat dinaintea lui)
+  function pickLights(ts) {
+    const q = late.lights;
+    if (q.length === 0) return null;
+    if (performance.now() - q[q.length - 1].at > LIGHTS_STALE_MS) { clearLights(); return null; }
+    for (let i = q.length - 1; i >= 0; i--) {
+      if (q[i].ts <= ts) return q[i].bitmap;
+    }
+    return q[q.length - 1].bitmap;
+  }
+
+  // cadrul paginii cu luminile puse peste el (stratul vine cu transparența lui)
+  function drawLights(frame, lights) {
+    const w = frame.displayWidth;
+    const h = frame.displayHeight;
+    try {
+      if (!late.canvas || late.canvas.width !== w || late.canvas.height !== h) {
+        late.canvas = new OffscreenCanvas(w, h);
+        late.ctx = late.canvas.getContext('2d', { alpha: false });
+      }
+      const ctx = late.ctx;
+      ctx.globalCompositeOperation = 'copy';
+      ctx.drawImage(frame, 0, 0, w, h);
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.drawImage(lights, 0, 0, w, h);
+      return new VideoFrame(late.canvas, { timestamp: frame.timestamp, duration: frame.duration ?? undefined });
+    } catch {
+      return null;
+    }
+  }
+
   function dropPending() {
     for (const p of link.pending.values()) {
       clearTimeout(p.timer);
@@ -103,6 +216,7 @@
     link.mode = 'pass';
     link.timeouts = 0;
     dropPending();
+    clearLights();
   }
 
   // Extensia a fost reîncărcată cu pagina deschisă: iframe-ul vechi s-a oprit singur. Cer unul
@@ -122,6 +236,7 @@
     clearTimeout(link.loadTimer);
     clearTimeout(link.relinkTimer);
     dropPending();
+    clearLights();
     try { if (link.iframe) link.iframe.remove(); } catch {}
     link.iframe = null;
     link.target = null;
@@ -206,7 +321,8 @@
       const p = link.pending.get(data.id);
       if (!p) {
         // răspuns sosit după ce am renunțat să-l aștept: nu mai hotărăște nimic
-        if (data.bitmap) { try { data.bitmap.close(); } catch {} }
+        closeBitmap(data.bitmap);
+        closeBitmap(data.lights);
         return;
       }
       link.pending.delete(data.id);
@@ -215,12 +331,17 @@
       if (data.mode === 'fx' || data.mode === 'pass') link.mode = data.mode;
       link.hidden = data.hidden === true;
       link.fast = data.fast === true;
+      if (p.split) pushLights(p.ts, data.lights || null);
+      else closeBitmap(data.lights);
       p.resolve(data.bitmap || null);
     }
   });
 
-  /** Trimite un cadru iframe-ului. Promisiunea dă imaginea prelucrată sau null. */
-  function sendFrame(bitmap, wantOutput) {
+  /**
+   * Trimite un cadru iframe-ului. Promisiunea dă imaginea prelucrată sau null.
+   * Cu `split`, luminile efectului vin separat și se țin pentru etajul de după pagina de apel.
+   */
+  function sendFrame(bitmap, wantOutput, split = false, ts = 0) {
     return new Promise((resolve) => {
       if (!link.target) {
         try { bitmap.close(); } catch {}
@@ -233,10 +354,10 @@
         resolve(null);
         linkTimedOut();
       }, wantOutput ? FX_TIMEOUT_MS : ANALYSIS_TIMEOUT_MS);
-      link.pending.set(id, { resolve, timer });
+      link.pending.set(id, { resolve, timer, split, ts });
       try {
         link.target.postMessage(
-          { tag: TAG, type: 'frame', id, bitmap, wantOutput, width: bitmap.width, height: bitmap.height },
+          { tag: TAG, type: 'frame', id, bitmap, wantOutput, split, late: lateFlowing() ? late.how : '', width: bitmap.width, height: bitmap.height },
           link.origin, [bitmap]);
       } catch {
         link.pending.delete(id);
@@ -268,8 +389,8 @@
   const pipelines = new WeakMap(); // track dat paginii -> conducta lui
 
   function wrapVideoTrack(source) {
-    const processor = new MediaStreamTrackProcessor({ track: source, maxBufferSize: 1 });
-    const generator = new MediaStreamTrackGenerator({ kind: 'video' });
+    const processor = new NativeProcessor({ track: source, maxBufferSize: 1 });
+    const generator = new NativeGenerator({ kind: 'video' });
     const reader = processor.readable.getReader();
     const writer = generator.writable.getWriter();
     const faces = new Set(); // track-urile date paginii (cel dintâi și clonele lui)
@@ -350,6 +471,7 @@
 
     async function write(frame) {
       try {
+        if (isMeet) noteCameraFrame(frame);
         await writer.write(frame);
         writeErrors = 0;
       } catch {
@@ -379,12 +501,13 @@
             const timestamp = frame.timestamp;
             const duration = frame.duration ?? undefined;
             const bitmap = linked ? await toBitmap(frame) : null;
-            const result = bitmap ? await sendFrame(bitmap, true) : null;
+            // dacă pagina își prelucrează imaginea după noi, luminile se pun acolo, nu aici
+            const result = bitmap ? await sendFrame(bitmap, true, lateFlowing(), timestamp) : null;
             if (stopped) { if (result) { try { result.close(); } catch {} } frame.close(); break; }
 
             let out = null;
             if (result) {
-              try { out = new VideoFrame(result, { timestamp, duration }); } catch {}
+              try { out = new VideoFrame(result, { timestamp, duration, alpha: 'discard' }); } catch {}
               try { result.close(); } catch {}
             }
             if (out) {
@@ -507,8 +630,124 @@
     } catch {}
   }
 
+  // ---- generatorul paginii, cu etajul nostru pus după el ----
+
+  // Pagina primește un generator adevărat, dar scrie, fără s-o știe, într-un al doilea, ascuns.
+  // De acolo citesc eu cadrele, le adaug luminile când e cazul și le scriu în cel pe care îl
+  // ține pagina. Fluxul în care scrie pagina rămâne unul al browserului, deci îl poate muta și
+  // într-un worker. Dacă ceva nu se poate pune, pagina primește generatorul ei, neatins.
+  function wrapPageGenerator(init, newTarget, writableGetter) {
+    const outer = Reflect.construct(NativeGenerator, [init], newTarget);
+    let hidden = null;
+    let reader = null;
+    let writer = null;
+    try {
+      hidden = new NativeGenerator({ kind: 'video' });
+      const hiddenWritable = writableGetter.call(hidden);
+      reader = new NativeProcessor({ track: hidden, maxBufferSize: 2 }).readable.getReader();
+      writer = writableGetter.call(outer).getWriter();
+      Object.defineProperty(outer, 'writable', { get: () => hiddenWritable, configurable: true, enumerable: true });
+    } catch {
+      try { if (writer) writer.releaseLock(); } catch {}
+      try { if (reader) reader.cancel().catch(() => {}); } catch {}
+      try { if (hidden) nativeTrackStop.call(hidden); } catch {}
+      return outer;
+    }
+
+    let stopped = false;
+    let writeErrors = 0;
+    late.pipelines++;
+    const finish = () => {
+      if (stopped) return;
+      stopped = true;
+      late.pipelines = Math.max(0, late.pipelines - 1);
+      try { reader.cancel().catch(() => {}); } catch {}
+      try { nativeTrackStop.call(hidden); } catch {}
+      try { nativeTrackStop.call(outer); } catch {}
+    };
+    // pagina își oprește generatorul: se oprește și cel ascuns, ca scrierile ei să se încheie ca de obicei
+    try {
+      Object.defineProperty(outer, 'stop', { value: () => finish(), configurable: true, writable: true });
+    } catch {}
+
+    (async () => {
+      for (;;) {
+        let frame;
+        try {
+          const r = await reader.read();
+          if (r.done) break;
+          frame = r.value;
+        } catch { break; }
+        if (stopped) { try { frame.close(); } catch {} break; }
+
+        let out = frame;
+        try {
+          if (isCameraFrame(frame)) {
+            late.lastCamAt = performance.now();
+            const lights = pickLights(frame.timestamp);
+            const drawn = lights ? drawLights(frame, lights) : null;
+            if (drawn) {
+              out = drawn;
+              frame.close();
+            }
+          }
+        } catch {}
+
+        let failed = false;
+        try {
+          await writer.write(out);
+          writeErrors = 0;
+        } catch {
+          writeErrors++;
+          failed = outer.readyState === 'ended' || writeErrors >= 5;
+        } finally {
+          try { out.close(); } catch {}
+        }
+        if (failed) break;
+      }
+      finish();
+    })();
+
+    return outer;
+  }
+
+  function installLateStage() {
+    let writableGetter = null;
+    try { writableGetter = Object.getOwnPropertyDescriptor(NativeGenerator.prototype, 'writable').get; } catch {}
+    if (typeof writableGetter !== 'function') return;
+
+    const PatchedGenerator = function MediaStreamTrackGenerator(init) {
+      if (!new.target) return NativeGenerator(init); // aruncă aceeași eroare ca originalul
+      let isVideo = false;
+      try { isVideo = !!init && init.kind === 'video'; } catch {}
+      // cu extensia oprită din comutator, pagina primește generatorul ei, neatins
+      if (!isVideo || activeNow() === false) return Reflect.construct(NativeGenerator, [init], new.target);
+      return wrapPageGenerator(init, new.target, writableGetter);
+    };
+    PatchedGenerator.prototype = NativeGenerator.prototype;
+
+    // doar ca să știu că pagina chiar citește imaginea dată de noi
+    const PatchedProcessor = function MediaStreamTrackProcessor(init) {
+      if (!new.target) return NativeProcessor(init);
+      const made = Reflect.construct(NativeProcessor, [init], new.target);
+      try { if (init && init.track && pipelines.has(init.track)) late.pageReadsCamera = true; } catch {}
+      return made;
+    };
+    PatchedProcessor.prototype = NativeProcessor.prototype;
+
+    try {
+      Object.defineProperty(window, 'MediaStreamTrackGenerator', {
+        value: PatchedGenerator, configurable: true, writable: true, enumerable: false,
+      });
+      Object.defineProperty(window, 'MediaStreamTrackProcessor', {
+        value: PatchedProcessor, configurable: true, writable: true, enumerable: false,
+      });
+    } catch {}
+  }
+
   if (isMeet) {
     install();
+    installLateStage();
   } else {
     // Pe celelalte site-uri (Zoom, Teams) nu ating nimic până nu aflu că omul a pornit
     // comutatorul lor. bridge.js se încarcă imediat după scriptul ăsta, de aceea întreb de câteva ori.

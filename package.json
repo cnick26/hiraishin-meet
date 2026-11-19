@@ -8,6 +8,7 @@
     "build": "node scripts/build.mjs",
     "test": "node --test test/unit/*.test.mjs",
     "test:e2e": "node test/e2e/run.mjs",
+    "test:dupa-meet": "node test/e2e/dupa-meet.mjs",
     "zip": "node scripts/build.mjs && node scripts/zip.mjs"
   },
   "devDependencies": {

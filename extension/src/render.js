@@ -85,6 +85,7 @@ uniform float u_sparkTime;
 uniform float u_sparkIntensity;
 uniform float u_charge;
 uniform vec2 u_tip;
+uniform int u_layer;        // 0 = totul într-o imagine; 1 = imaginea fără lumini; 2 = doar luminile, cu transparență
 uniform float u_debug;
 uniform vec2 u_dbgPts[42];
 uniform int u_dbgCount;
@@ -136,8 +137,14 @@ void main() {
   n.x /= u_aspect;
   vec2 uvb = clamp(v_uv - n * ring * 0.022, 0.0, 1.0);
 
-  vec3 col = texture(u_frame, uvb).rgb;
-  if (u_plateMix > 0.001) col = mix(col, plateFill(uvb), u_plateMix);
+  // Luminile se adună separat de imagine: când pagina de apel își pune propriul fundal peste
+  // imaginea camerei, ele se desenează după ea, dintr-un strat aparte (u_layer 2).
+  vec3 col = vec3(0.0);
+  vec3 lit = vec3(0.0);
+  if (u_layer != 2) {
+    col = texture(u_frame, uvb).rgb;
+    if (u_plateMix > 0.001) col = mix(col, plateFill(uvb), u_plateMix);
+  }
 
   // persoana, strânsă pe orizontală spre o linie de lumină
   if (u_personOpacity > 0.001 && u_plateMix > 0.001) {
@@ -148,10 +155,16 @@ void main() {
       float soft = softMask(uvp);
       // silueta devine lumină: miez alb-gălbui, margini galbene
       vec3 light = mix(YEL, HOT, smoothstep(0.6, 1.0, soft));
-      vec3 pc = mix(texture(u_frame, uvp).rgb, light, u_tint);
-      col = mix(col, pc, pm * u_personOpacity);
+      if (u_layer != 2) {
+        vec3 pc = mix(texture(u_frame, uvp).rgb, light, u_tint);
+        col = mix(col, pc, pm * u_personOpacity);
+      } else {
+        // în stratul de lumini silueta apare întreagă, ca lumină: arată la fel și dacă pagina
+        // de apel a păstrat-o în imagine, și dacă a tăiat-o
+        lit += light * (u_tint * pm * u_personOpacity);
+      }
       float halo = soft * (1.0 - pm * 0.8);
-      col += mix(AMB, YEL, 0.7) * halo * u_tint * u_personOpacity * 1.2;
+      lit += mix(AMB, YEL, 0.7) * halo * u_tint * u_personOpacity * 1.2;
     }
   }
 
@@ -163,10 +176,10 @@ void main() {
     float core = exp(-pow(bx / u_beamWidth, 2.0));
     float glow = exp(-pow(bx / (u_beamWidth * 6.0 + 0.02), 2.0)) * 0.45;
     float flicker = 0.9 + 0.1 * sin(v_uv.y * 90.0 - u_time * 50.0);
-    col += (HOT * core + YEL * glow) * ey * u_beam * flicker;
+    lit += (HOT * core + YEL * glow) * ey * u_beam * flicker;
   }
 
-  col += mix(YEL, HOT, 0.35) * ring * 0.55;
+  lit += mix(YEL, HOT, 0.35) * ring * 0.55;
 
   // scânteile
   if (u_sparkIntensity > 0.001) {
@@ -190,7 +203,7 @@ void main() {
       float d2 = dot(q, q);
       sparks += a * (exp(-d2 / (size * size)) + 0.22 * exp(-d2 / (size * size * 14.0)));
     }
-    col += mix(AMB, HOT, 0.6) * sparks * u_sparkIntensity;
+    lit += mix(AMB, HOT, 0.6) * sparks * u_sparkIntensity;
   }
 
   // lumina care se adună la vârful degetelor cât e ținut gestul
@@ -201,19 +214,25 @@ void main() {
     float r = mix(0.008, 0.03, u_charge);
     float ang = atan(q.y, q.x);
     float rays = pow(abs(sin(ang * 3.0 + u_time * 7.0)), 10.0) * exp(-d2 / (r * r * 30.0)) * 0.55;
-    col += (HOT * exp(-d2 / (r * r)) + YEL * (0.45 * exp(-d2 / (r * r * 9.0)) + rays)) * u_charge;
+    lit += (HOT * exp(-d2 / (r * r)) + YEL * (0.45 * exp(-d2 / (r * r * 9.0)) + rays)) * u_charge;
   }
+  if (u_layer == 0) col += lit;
 
   // fulgerul: toată imaginea se luminează, mai tare lângă persoană
   if (u_flash > 0.001) {
     float fl = u_flash * (0.35 + 0.65 * exp(-dist * dist / 0.16));
-    col = col * (1.0 + 0.3 * fl);
-    col = mix(col, vec3(1.0, 0.88, 0.4), 0.42 * fl);
-    col += HOT * 0.2 * fl * fl;
+    if (u_layer == 0) {
+      col = col * (1.0 + 0.3 * fl);
+      col = mix(col, vec3(1.0, 0.88, 0.4), 0.42 * fl);
+      col += HOT * 0.2 * fl * fl;
+    } else if (u_layer == 2) {
+      // adunat peste imagine, fulgerul nu o mai poate și întuneca; rămâne partea care luminează
+      lit += vec3(1.0, 0.88, 0.4) * 0.42 * fl + HOT * 0.2 * fl * fl;
+    }
   }
 
   // modul de reglaj: punctele mâinii și zona frunții
-  if (u_debug > 0.5) {
+  if (u_debug > 0.5 && u_layer != 2) {
     vec2 p = vec2(v_uv.x * u_aspect, v_uv.y);
     for (int i = 0; i < 42; i++) {
       if (i >= u_dbgCount) break;
@@ -232,7 +251,13 @@ void main() {
     }
   }
 
-  o = vec4(clamp(col, 0.0, 1.0), 1.0);
+  if (u_layer == 2) {
+    // lumina acoperă imaginea de dedesubt pe măsura tăriei ei: peste ea se pune cu „lumini + imagine × (1 − tărie)”
+    float a = clamp(max(lit.r, max(lit.g, lit.b)), 0.0, 1.0);
+    o = vec4(min(lit, vec3(a)), a);
+  } else {
+    o = vec4(clamp(col, 0.0, 1.0), 1.0);
+  }
 }`;
 
 function compile(gl, type, src) {
@@ -266,8 +291,9 @@ function program(gl, fragSrc) {
 export function createRenderer() {
   const canvas = new OffscreenCanvas(16, 16);
   const gl = canvas.getContext('webgl2', {
-    alpha: false, antialias: false, depth: false, stencil: false,
-    premultipliedAlpha: false, preserveDrawingBuffer: false,
+    // cu transparență: stratul de lumini (u_layer 2) iese cu ea; imaginea obișnuită iese plină
+    alpha: true, antialias: false, depth: false, stencil: false,
+    premultipliedAlpha: true, preserveDrawingBuffer: false,
   });
   if (!gl) throw new Error('WebGL2 indisponibil');
 
@@ -437,7 +463,8 @@ export function createRenderer() {
   /**
    * Desenează cadrul de ieșire și îl întoarce ca ImageBitmap.
    * @param {object} fx parametrii din timeline.js plus: center {x,y}, bbox [x0,y0,x1,y1],
-   *   charge 0..1, tip {x,y}|null, time (secunde), debug {points:[{x,y}], zone}|null
+   *   charge 0..1, tip {x,y}|null, time (secunde), debug {points:[{x,y}], zone}|null,
+   *   layer 0|1|2 (totul; imaginea fără lumini; doar luminile, cu transparență)
    */
   function compose(fx) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -471,6 +498,7 @@ export function createRenderer() {
     gl.uniform1f(u.u_ringIntensity, fx.ringIntensity);
     gl.uniform1f(u.u_sparkTime, fx.sparkTime);
     gl.uniform1f(u.u_sparkIntensity, fx.sparkIntensity);
+    gl.uniform1i(u.u_layer, fx.layer || 0);
     gl.uniform1f(u.u_charge, fx.tip ? fx.charge : 0);
     gl.uniform2f(u.u_tip, fx.tip ? fx.tip.x : 0, fx.tip ? fx.tip.y : 0);
     const dbg = fx.debug;

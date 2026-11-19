@@ -46,6 +46,7 @@ function post(msg, transfer, target = parentWindow, origin = parentOrigin) {
 
 const config = { enabled: true, debug: false };
 let faceNow = false;            // ultima căutare a feței a găsit una
+let lateHow = '';               // cum a recunoscut pagina imaginea de după prelucrarea ei: 'ts', 'size' sau ''
 const gesture = createGestureDetector();
 const effect = createEffectState({ outMs: EFFECT_MS.out, inMs: EFFECT_MS.in });
 
@@ -334,7 +335,18 @@ function pickFace(result) {
   return { rightEye: k[0], leftEye: k[1], nose: k[2], mouth: k[3] };
 }
 
-function process(bitmap, wantOutput) {
+// Are stratul de lumini ceva de arătat la parametrii ăștia?
+function hasLights(p) {
+  return p.flash > 0.001 || p.beam > 0.001 || p.ringIntensity > 0.001 || p.sparkIntensity > 0.001 ||
+    (p.tip && p.charge > 0.001) || (p.tint > 0.001 && p.personOpacity > 0.001 && p.plateMix > 0.001);
+}
+
+/**
+ * @param {ImageBitmap} bitmap cadrul camerei
+ * @param {boolean} wantOutput pagina așteaptă cadrul desenat
+ * @param {boolean} split luminile se pun după pagina de apel: imaginea iese fără ele, iar ele separat
+ */
+function process(bitmap, wantOutput, split) {
   const now = performance.now();
   const gap = now - lastFrameAt;
   if (gap < 1000) sampleGap += (gap - sampleGap) * 0.2;
@@ -422,6 +434,7 @@ function process(bitmap, wantOutput) {
   const fx = tick.state !== 'present' || charge > 0 || config.debug;
 
   let out = null;
+  let lights = null;
   if (wantOutput) {
     const params = effectParams(tick.state, now - transitionStart);
     params.center = { x: person.cx, y: person.cy };
@@ -433,7 +446,12 @@ function process(bitmap, wantOutput) {
     params.debug = config.debug
       ? { points: lastHands.flat(), zone: face ? foreheadZone(face, aspect) : null }
       : null;
+    params.layer = split ? 1 : 0;
     out = renderer.compose(params);
+    if (split && hasLights(params)) {
+      params.layer = 2;
+      lights = renderer.compose(params);
+    }
   }
 
   stats.frames++;
@@ -441,7 +459,7 @@ function process(bitmap, wantOutput) {
   // în modul de reglaj, starea spune și ce condiție a gestului lipsește
   lastDiag = config.debug ? diagnose({ aspect, hands: lastHands, face }) : null;
   if (now - stats.lastStatus >= (config.debug ? 300 : STATUS_EVERY_MS)) writeStatus(now, tick.state, view, w, h);
-  return { mode: fx ? 'fx' : 'pass', hidden: tick.state !== 'present', fast: lastHands.length > 0, out };
+  return { mode: fx ? 'fx' : 'pass', hidden: tick.state !== 'present', fast: lastHands.length > 0, out, lights };
 }
 
 function writeStatus(now, state, view, w, h) {
@@ -466,6 +484,7 @@ function writeStatus(now, state, view, w, h) {
     hands: lastHands.length,
     face: now - lastFaceAt <= FACE_HOLD_MS,
   };
+  if (lateHow) status.late = lateHow;
   if (lastDiag) status.diag = lastDiag;
   // scrisul stării nu are voie să coste un cadru
   try { chrome.storage.local.set({ status }).catch(() => {}); } catch {}
@@ -515,11 +534,12 @@ function onMessage(event) {
   // dacă acest cadru nu poate fi prelucrat cât omul e ascuns, modul rămâne „fx”:
   // hook.js repetă atunci ultima imagine desenată în loc să arate cadrul brut
   const hidden = config.enabled && !dead && effect.state !== 'present';
-  let result = { mode: hidden ? 'fx' : 'pass', hidden, fast: false, out: null };
+  let result = { mode: hidden ? 'fx' : 'pass', hidden, fast: false, out: null, lights: null };
+  if (typeof data.late === 'string') lateHow = data.late;
   let lastError = null;
   try {
     if (config.enabled && bitmap && tasks && !recovering && !dead) {
-      result = process(bitmap, data.wantOutput === true) || result;
+      result = process(bitmap, data.wantOutput === true, data.split === true) || result;
       errorsInRow = 0;
     }
   } catch (err) {
@@ -529,8 +549,11 @@ function onMessage(event) {
   } finally {
     try { bitmap && bitmap.close(); } catch {}
   }
-  post({ type: 'result', id: data.id, mode: result.mode, hidden: result.hidden === true, fast: result.fast === true, bitmap: result.out },
-    result.out ? [result.out] : [], event.source, event.origin);
+  const transfer = [];
+  if (result.out) transfer.push(result.out);
+  if (result.lights) transfer.push(result.lights);
+  post({ type: 'result', id: data.id, mode: result.mode, hidden: result.hidden === true, fast: result.fast === true, bitmap: result.out, lights: result.lights || null },
+    transfer, event.source, event.origin);
   if (errorsInRow >= ERRORS_BEFORE_RECOVERY) recover(lastError);
 }
 

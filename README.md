@@ -71,7 +71,7 @@ Uită-te la propria imagine din apel: acolo vezi exact ce văd ceilalți. Fereas
 
 Comutatorul din fereastra extensiei o oprește: efectul și gestul dispar pe loc, iar cadrele trec neschimbate.
 
-Ca să iasă cu totul din drum (sau ca să intre, dacă era oprită când ai pornit camera), **oprește și repornește camera în apel** sau reîncarcă pagina. Extensia se agață de cameră în clipa în care pagina o cere: o cameră pornită cu extensia oprită rămâne neatinsă până la următoarea pornire.
+Ca să iasă cu totul din drum (sau ca să intre, dacă era oprită când ai pornit camera), **oprește și repornește camera în apel** sau reîncarcă pagina. Extensia se agață de cameră în clipa în care pagina o cere: o cameră pornită cu extensia oprită rămâne neatinsă până la următoarea pornire. Pe Meet, extensia stă și după prelucrarea paginii (vezi „Cum lucrează”); ca să iasă și de acolo, oprește-o din comutator și reîncarcă pagina.
 
 Comutatorul pentru Zoom și Teams se aplică abia după ce **reîncarci pagina** lor.
 
@@ -92,7 +92,7 @@ Pragurile (cât de lipite degetele, cât de mare zona frunții, cât se ține) s
 - **Nu stinge camera dacă pagina o lasă pornită fără s-o oprească.** O pagină care renunță la cameră fără s-o oprească explicit o lasă aprinsă până închizi fila. Meet o oprește explicit.
 - **Nu merge în aplicațiile instalate** (Zoom sau Teams de desktop), doar în Chrome.
 - **Zoom și Teams în browser:** comutatorul e la „Mai multe”, oprit la instalare. Pe paginile lor fără cont, camera cerută de pagină trece prin extensie; într-un apel real nu a fost încercată.
-- **Efectele de fundal ale Meet** (estompare, fundal virtual): ține-le oprite. Nu au fost probate împreună cu extensia. O singură observație, pe pagina de dinaintea apelului, cu un fundal virtual Meet pornit: lumina de la degete a apărut, dar în trei cadre luate la 1-2 secunde după gest omul era tot în imagine și fulgerul nu se vedea. Trei cadre nu sunt o probă, dar până la una, socotește că împreună nu merg.
+- **Efectele de fundal ale Meet** (estompare, fundal virtual): extensia e făcută să meargă cu ele, dar împreună, într-un apel, n-au fost încă probate. Cum e gândit: omul e scos din imagine la cameră, înainte ca Meet să-și pună fundalul, deci cât ești ascuns Meet își arată fundalul lui peste tot (sau estompează camera goală); luminile efectului se desenează după Meet, peste imaginea pe care o vezi tu și pe care o primesc ceilalți, ca să nu le taie fundalul lui. Partea cu luminile e probată doar pe o pagină locală care imită felul în care Meet își prelucrează imaginea. Ce nu se știe încă: cum arată clipa dispariției pe Meet-ul adevărat și dacă, pentru o clipă, în locul tău se vede camera reală prin fundalul virtual.
 - **Pe un calculator lent gestul poate să nu fie prins.** Îi trebuie cel puțin vreo 4 analize pe secundă (cifra e în fereastra extensiei). Sub atât rămân butonul și scurtătura.
 - **Două fluxuri de cameră pornite deodată în aceeași pagină** (de pildă o previzualizare și apelul) împart aceeași prelucrare, deci cât ești ascuns fiecare are cam jumătate din cadre. Dacă au mărimi diferite, fiecare își învață fundalul separat.
 
@@ -106,7 +106,7 @@ Pragurile (cât de lipite degetele, cât de mare zona frunții, cât se ține) s
 | Meet în Chrome-ul obișnuit, cu cont | încercat de același om, singur în apel, fără al doilea participant |
 | Ce ajunge la ceilalți dintr-un apel Meet | neprobat |
 | Statul ascuns mai multe minute, cu fundalul salvat | neprobat pe o cameră reală |
-| Efectele de fundal ale Meet împreună cu extensia | neprobat; vezi observația de la „Ce nu face” |
+| Efectele de fundal ale Meet împreună cu extensia | neprobat pe Meet. Luminile puse după prelucrarea paginii: probat automat pe o pagină locală care imită lanțul lui Meet (`node test/e2e/dupa-meet.mjs`: 61 de verificări, în cinci variante) |
 | Windows și macOS | neprobat |
 | Zoom și Teams în browser, într-un apel | neprobat |
 
@@ -115,6 +115,7 @@ Pe o placă video integrată de laptop (AMD Radeon 610M), la 1280×720: 30 de ca
 ## Cum lucrează, pe scurt
 
 - `src/hook.js` rulează în pagina de apel înaintea scripturilor ei. Când pagina cere camera, îi dă înapoi un flux care arată la fel, dar ale cărui cadre trec prin extensie. Cât nu se întâmplă nimic, cadrele merg mai departe neatinse.
+- Tot `src/hook.js`, doar pe Meet, se așază și după prelucrarea paginii. Meet își trece imaginea camerei prin fundalul virtual sau estompare și o scrie într-un generator al lui, din care pleacă și imaginea ta proprie, și cea trimisă celorlalți. Extensia îi dă paginii un generator prin care cadrele trec și pe la ea: acolo pune luminile efectului, care altfel ar fi tăiate de fundalul lui Meet. Cât nu e niciun efect, cadrele trec neatinse. Dacă pagina nu-și face un asemenea generator, luminile se desenează la cameră, ca pe celelalte site-uri.
 - `frame.html` cu `src/frame.js` e o pagină a extensiei, pusă invizibil în pagina de apel. Primește de câteva ori pe secundă o copie a imaginii și caută mâna, fața și silueta cu MediaPipe. Cât ține efectul, primește fiecare cadru și îl desenează.
 - `src/core/gesture.js` hotărăște din punctele mâinii și ale feței dacă gestul e făcut; `src/core/states.js` ține starea (în cadru, dispare, ascuns, revine).
 - `src/render.js` și `src/timeline.js` desenează efectul și țin fundalul gol.
@@ -141,6 +142,7 @@ npm install                 # uneltele de test; extensia însăși nu are nevoie
 npm test                    # testele de logică: gestul, stările, cronologia efectului
 npx playwright install chromium   # o singură dată, browserul pentru proba automată
 npm run test:e2e            # proba automată, într-un Chromium separat, cu cameră falsă
+npm run test:dupa-meet      # proba luminilor puse după prelucrarea paginii de apel (în Google Chrome instalat)
 npm run zip                 # face dist/dispari-din-cadru-<versiune>.zip
 ```
 
@@ -153,6 +155,8 @@ Proba automată nu pornește camera reală și nu atinge profilul tău de Chrome
 - `--headed`: cu fereastră; `--software`: fără placa video.
 
 Cadrele efectului se salvează în `test/e2e/.tmp/cadre/`.
+
+`node test/e2e/dupa-meet.mjs --video=<fișier .mjpeg cu un om>` încearcă luminile puse după prelucrarea paginii, pe o pagină locală care imită lanțul lui Meet (cu `--chromium`, în Chromium-ul Playwright); câte un cadru din fiecare variantă rămâne în `test/e2e/.tmp/dupa-meet/`.
 
 `npm run build` verifică doar că extensia e completă. `node scripts/vendor.mjs` reface `vendor/` și `models/` din `node_modules` și de pe internet, cu suma de control a fiecărui model verificată; e nevoie de el doar dacă schimbi versiunea bibliotecii.
 
