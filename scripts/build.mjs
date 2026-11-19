@@ -92,7 +92,7 @@ for (const rel of VENDOR_FILES) {
 }
 
 // fișierele pe care manifestul nu le numește, dar pe care paginile extensiei le încarcă
-for (const rel of ['popup.css', 'src/frame.js', 'src/popup.js', 'src/render.js', 'src/timeline.js', 'src/core/gesture.js', 'src/core/states.js', 'src/core/crop.js']) {
+for (const rel of ['popup.css', 'src/frame.js', 'src/popup.js', 'src/render.js', 'src/timeline.js', 'src/core/gesture.js', 'src/core/states.js', 'src/core/crop.js', 'src/core/photo.js']) {
   if (!isFile(rel)) missing.push(`extension/${rel} (încărcat de o pagină a extensiei)`);
 }
 

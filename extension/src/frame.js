@@ -5,12 +5,15 @@
 // Primește de la hook.js câte un cadru (ImageBitmap) și răspunde la fiecare cu
 // modul pentru cadrele următoare („pass” = lasă camera neatinsă, „fx” = vreau
 // fiecare cadru) și, dacă i s-a cerut, cu imaginea desenată.
+// Omul se ascunde doar cu o fotografie a camerei goale, luată cât nu e nimeni în cadru;
+// fără ea, gestul nu schimbă nimic și omului i se spune, pe pagina apelului, ce are de făcut.
 // Nimic de aici nu face cereri de rețea: biblioteca și modelele sunt în extensie.
 
 import { HandLandmarker, ImageSegmenter, FaceDetector } from '../vendor/tasks-vision/vision_bundle.mjs';
 import { createGestureDetector, foreheadZone, diagnose } from './core/gesture.js';
 import { createEffectState } from './core/states.js';
 import { fitCrop } from './core/crop.js';
+import { frameMotion, comparePhoto, createPhotoHealth, createPhotoTaker, fitPhoto } from './core/photo.js';
 import { effectParams, EFFECT_MS } from './timeline.js';
 import { createRenderer } from './render.js';
 
@@ -20,7 +23,10 @@ const FACE_HOLD_MS = 1000;      // cât mai e bună ultima față văzută (mân
 const FACE_EVERY = 3;           // fața se caută o dată la atâtea cadre analizate
 const SEG_EVERY_IDLE = 3;       // silueta, în repaus, la fel
 const STATUS_EVERY_MS = 1000;
-const EMPTY_HOLD_MS = 800;      // cât trebuie să stea cadrul gol ca să fie salvat ca fundal
+const PHOTO_CHECK_MS = 700;     // cât de des se compară fotografia cu cadrul de acum
+const PHOTO_REPLACE_MS = 3000;  // o fotografie mai veche de atâta o poate înlocui și o vedere mai mică
+const GAIN_SMOOTH = 0.3;        // cât din corecția de lumină măsurată se aplică la o verificare
+const GAIN_MAX_CHANGED = 0.1;   // peste atâta diferență față de fotografie, lumina măsurată nu mai e de crezut
 const LIVE_MS = 2000;           // fila are camera pornită dacă a venit un cadru în ultimele 2 secunde
 const MAX_VIEWS = 3;            // câte mărimi de imagine țin minte deodată
 const ERRORS_BEFORE_RECOVERY = 10;
@@ -63,8 +69,8 @@ let dead = false;
 let spareRenderer = null;  // făcut la pornire ca să aflu dacă există accelerare video
 
 // Câte o „vedere” pentru fiecare mărime de imagine primită: pagina poate ține
-// deodată două fluxuri de mărimi diferite (o previzualizare și apelul), iar
-// fiecare are fundalul lui învățat.
+// deodată două fluxuri de mărimi diferite (o previzualizare și apelul). Fotografia camerei goale
+// e comună; fiecare vedere ține doar ce îi trebuie ca s-o deseneze și s-o compare.
 const views = new Map();
 
 let frameCount = 0;
@@ -78,6 +84,11 @@ let holdConsumed = false;
 let transitionStart = 0;
 let errorsInRow = 0;
 let lastDiag = null;
+
+// Fotografia camerei goale, una singură pentru toate vederile: o vedere nouă (altă mărime, după o
+// repornire a camerei) o are din primul cadru, fără ca omul să iasă iar din cadru.
+let photo = null;               // { bitmap, w, h, version, at }
+let photoSeq = 0;
 
 const stats = { frames: 0, ms: 0, since: performance.now(), lastStatus: 0 };
 
@@ -160,7 +171,7 @@ function onStorageChanged(changes, area) {
   if (area !== 'local') return;
   if (changes.enabled) {
     config.enabled = changes.enabled.newValue !== false;
-    if (!config.enabled) resetEffect();
+    if (!config.enabled) { resetEffect(); hideNote(); }
     post({ type: 'config', enabled: config.enabled });
   }
   if (changes.debug) config.debug = changes.debug.newValue === true;
@@ -169,19 +180,170 @@ function onStorageChanged(changes, area) {
     const live = performance.now() - lastFrameAt < LIVE_MS;
     if (!config.enabled || !live) return;
     const name = changes.cmd.newValue.name;
-    if (name === 'toggle') trigger(performance.now(), true);
-    else if (name === 'relearn') {
-      for (const view of views.values()) {
-        view.renderer.resetPlate();
-        view.locked = false;
-        view.emptySince = 0;
-        view.emptyTaken = false;
-      }
-    }
+    if (name === 'toggle') trigger(performance.now(), latestView(), true);
+    else if (name === 'relearn') forgetPhoto();
   }
 }
 
-function trigger(now, announce = false) {
+// Uită fotografia: omul reapare, iar camera goală se ia din nou la următoarea ieșire din cadru.
+function forgetPhoto() {
+  resetEffect();
+  hideNote();
+  closeBitmap(photo && photo.bitmap);
+  photo = null;
+  for (const view of views.values()) {
+    view.renderer.clearPhoto();
+    view.photoVersion = 0;
+    view.photoSmall = null;
+    view.health.reset();
+    view.gain = [1, 1, 1];
+    closeBitmap(view.candidate);
+    view.candidate = null;
+    view.taker.reset();
+  }
+}
+
+function closeBitmap(bitmap) {
+  try { if (bitmap) bitmap.close(); } catch {}
+}
+
+// ---- fotografia camerei goale ----
+
+// 'none' = nu există fotografie; altfel cât se mai potrivește cu ce vede vederea: 'good' sau 'stale'
+function photoState(view) {
+  if (!photo) return 'none';
+  return view && view.photoVersion === photo.version ? view.health.state : 'good';
+}
+
+// Omul are voie să dispară doar cu o fotografie bună pe vederea asta și fără vreo altă vedere
+// folosită acum la care fotografia să nu se mai potrivească.
+function canHide(view, now) {
+  if (!photo || !view || photoState(view) !== 'good') return false;
+  for (const other of views.values()) {
+    if (other !== view && now - other.usedAt < LIVE_MS && photoState(other) === 'stale') return false;
+  }
+  return true;
+}
+
+function latestView() {
+  let best = null;
+  for (const view of views.values()) if (!best || view.usedAt > best.usedAt) best = view;
+  return best;
+}
+
+// Aduce vederea la fotografia de acum: textura pe placa video, decuparea pe formatul ei și copia
+// mică cu care se compară cadrul.
+function syncPhoto(view) {
+  if (!photo || view.photoVersion === photo.version) return;
+  view.renderer.setPhoto(photo.bitmap);
+  view.fit = fitPhoto(photo.w / photo.h, view.w / view.h);
+  const [sx, sy] = view.fit;
+  view.photoCtx.drawImage(photo.bitmap, ((1 - sx) / 2) * photo.w, ((1 - sy) / 2) * photo.h,
+    sx * photo.w, sy * photo.h, 0, 0, view.maskW, view.maskH);
+  view.photoSmall = readRgb(view.photoCtx, view.maskW, view.maskH);
+  view.health.reset();
+  view.gain = [1, 1, 1];
+  view.lastChanged = 0;
+  view.photoVersion = photo.version;
+}
+
+// Candidatul luat de vedere devine fotografia comună dacă nu există una, dacă vederea e cel puțin
+// la fel de mare ca ea sau dacă e deja veche; altfel o vedere mică ar strica una mai bună.
+function commitPhoto(view, now) {
+  const candidate = view.candidate;
+  view.candidate = null;
+  if (!candidate) return;
+  if (photo && view.w * view.h < photo.w * photo.h && now - photo.at <= PHOTO_REPLACE_MS) {
+    closeBitmap(candidate);
+    return;
+  }
+  closeBitmap(photo && photo.bitmap);
+  photo = { bitmap: candidate, w: candidate.width, h: candidate.height, version: ++photoSeq, at: now };
+  syncPhoto(view);
+  if (noteWaiting) {
+    readyAgain = false;
+    notify('ready', now, NOTES.ready.text, NOTES.ready.ms);
+  }
+}
+
+// ---- notele pentru om ----
+// Un rând pe pagina apelului, văzut doar de el (îl desenează bridge.js). Aici se hotărăsc textul și durata.
+
+const NOTES = {
+  need: { text: 'Ca să poți dispărea, ieși două secunde cu totul din cadru: așa țin minte camera goală.', ms: 12000 },
+  refusedNone: { text: 'Încă nu te pot ascunde: n-am imaginea camerei goale. Ieși două secunde cu totul din cadru.', ms: 30000 },
+  refusedStale: { text: 'Nu te pot ascunde: imaginea camerei goale nu mai e bună (s-a mișcat camera sau s-a schimbat lumina). Ieși două secunde cu totul din cadru.', ms: 30000 },
+  changed: { text: 'S-a mișcat camera sau s-a schimbat lumina. Ca să mai poți dispărea, ieși iar două secunde din cadru.', ms: 12000 },
+  ready: { text: 'Gata, am camera goală. De acum gestul te ascunde.', ms: 20000 },
+};
+const READY_AGAIN_MS = 5000;    // după ce omul se întoarce în cadru, „gata” mai stă atâta
+const NOTE_BAD_MS = 2500;       // fotografia lipsă sau căzută atâta timp, cu omul în cadru, înainte de o notă nepoftită
+const NOTE_EVERY_MS = 120000;   // o notă nepoftită, cel mult o dată la atâta
+
+let noteWaiting = false;        // omul a primit o notă și așteaptă un răspuns
+let noteBadSince = 0;           // de când fotografia nu e bună, fără pauze în cadre (0 = e bună)
+let noteTickAt = 0;
+let noteUnaskedAt = -Infinity;  // ultima notă nepoftită
+let notePrev = 'none';
+let readyUntil = 0;             // până când e „gata” pe ecran
+let readyAgain = false;         // „gata” a fost deja retrimis după întoarcerea omului
+
+function notify(kind, now, text, ms) {
+  post({ type: 'notice', kind, text, ms });
+  if (kind === 'ready') {
+    noteWaiting = false;
+    readyUntil = now + ms;
+  } else {
+    noteWaiting = true;
+    readyUntil = 0;
+  }
+}
+
+function hideNote() {
+  post({ type: 'notice', kind: '', text: '', ms: 0 });
+  noteWaiting = false;
+  readyUntil = 0;
+}
+
+function refuse(now, view) {
+  const note = photoState(view) === 'none' ? NOTES.refusedNone : NOTES.refusedStale;
+  notify('refused', now, note.text, note.ms);
+}
+
+// La fiecare cadru analizat: nota nepoftită, „gata” care mai stă după întoarcerea omului și nota
+// ascunsă când fotografia și-a revenit singură.
+function trackNotes(now, view, effectState) {
+  const state = photoState(view);
+  const framesCome = now - noteTickAt < 1500;
+  noteTickAt = now;
+  if (state === 'good') {
+    noteBadSince = 0;
+    if (notePrev === 'stale' && noteWaiting) hideNote();
+  } else if (noteBadSince === 0 || !framesCome) {
+    noteBadSince = now;
+  }
+  notePrev = state;
+
+  const seen = view.person.area > 0.01;
+  if (seen && effectState === 'present' && state !== 'good' &&
+      now - noteBadSince >= NOTE_BAD_MS && now - noteUnaskedAt >= NOTE_EVERY_MS) {
+    noteUnaskedAt = now;
+    const note = state === 'none' ? NOTES.need : NOTES.changed;
+    notify(state === 'none' ? 'need' : 'changed', now, note.text, note.ms);
+  }
+  if (seen && readyUntil > now && !readyAgain) {
+    notify('ready', now, NOTES.ready.text, READY_AGAIN_MS);
+    readyAgain = true;
+  }
+}
+
+function trigger(now, view, announce = false) {
+  effect.tick(now); // încheie o tranziție care și-a terminat timpul
+  if (effect.state === 'present' && !canHide(view, now)) {
+    // fără fotografie bună nu se schimbă nimic în imaginea trimisă
+    refuse(now, view);
+    return;
+  }
   if (!effect.trigger(now)) return;
   transitionStart = now;
   // la o comandă (nu la gest) pagina e încă în repaus: îi spun să-mi trimită fiecare cadru de acum
@@ -194,6 +356,7 @@ function disposeView(key) {
   const view = views.get(key);
   if (!view) return;
   views.delete(key);
+  closeBitmap(view.candidate);
   view.renderer.dispose();
 }
 
@@ -219,23 +382,32 @@ function getView(w, h) {
     const maskW = SEG_WIDTH;
     const maskH = Math.max(16, Math.round((SEG_WIDTH * h) / w));
     const segCanvas = new OffscreenCanvas(maskW, maskH);
+    const photoCanvas = new OffscreenCanvas(maskW, maskH);
     view = {
       renderer,
+      w,
+      h,
       segCanvas,
       segCtx: segCanvas.getContext('2d', { alpha: false, willReadFrequently: true }),
+      photoCtx: photoCanvas.getContext('2d', { alpha: false, willReadFrequently: true }),
       maskW,
       maskH,
       maskNow: new Uint8Array(maskW * maskH),
-      // maximul ultimelor măști: folosit la adunat fundalul, ca o detecție ratată să nu bage omul în el
+      // maximul ultimelor măști: la compararea cu fotografia, o detecție ratată nu bagă omul în ea
       maskHeld: new Uint8Array(maskW * maskH),
-      person: { cx: 0.5, cy: 0.5, x0: 0.3, y0: 0.15, x1: 0.7, y1: 1, area: 0, areaSlow: 0, seen: false, safeBox: null },
-      light: { prev: null, pending: [1, 1, 1], mean: [0.5, 0.5, 0.5] },
+      person: { cx: 0.5, cy: 0.5, x0: 0.3, y0: 0.15, x1: 0.7, y1: 1, area: 0, seen: false },
       frames: 0,
       usedAt: 0,
-      // fundalul salvat: după o secundă de cadru gol se ia o fotografie întreagă și nu se mai atinge
-      locked: false,
-      emptySince: 0,
-      emptyTaken: false,
+      photoVersion: 0,          // ce versiune a fotografiei comune are încărcată vederea
+      photoSmall: null,         // fotografia, la mărimea măștii, RGB: cu ea se compară cadrul
+      fit: [1, 1],
+      gain: [1, 1, 1],          // cât s-a schimbat lumina camerei de la fotografie
+      health: createPhotoHealth(),
+      taker: createPhotoTaker(),
+      candidate: null,          // cadrul luat pentru fotografie, până se hotărăște dacă rămâne
+      prevSmall: null,
+      lastCheckAt: 0,
+      lastChanged: 0,
     };
     views.set(key, view);
   }
@@ -245,39 +417,15 @@ function getView(w, h) {
 
 // ---- un cadru ----
 
-// Lumina camerei se schimbă în timp (expunere automată, soare, un bec aprins). Fundalul
-// ascuns după om nu se vede, deci nu se poate reînvăța; îl țin în pas cu restul imaginii:
-// măsor cu cât s-a schimbat media zonei vizibile de la un cadru la altul și aplic aceeași
-// schimbare zonei ascunse. Corecția se adună și se aplică în trepte de 2%, fiindcă
-// fundalul e ținut pe 8 biți și o schimbare mai mică s-ar pierde la rotunjire.
-function lightGain(view) {
-  const { maskW, maskH, maskHeld, light } = view;
-  const px = view.segCtx.getImageData(0, 0, maskW, maskH).data;
-  const n = maskW * maskH;
-  const cur = new Uint8Array(n * 3);
-  let r0 = 0, g0 = 0, b0 = 0, r1 = 0, g1 = 0, b1 = 0, count = 0;
-  let ra = 0, ga = 0, ba = 0;
-  const prev = light.prev;
+// Copia RGB (3 octeți pe punct) a ce e desenat în canvasul 2D al vederii.
+function readRgb(ctx, w, h) {
+  const px = ctx.getImageData(0, 0, w, h).data;
+  const n = w * h;
+  const out = new Uint8Array(n * 3);
   for (let i = 0, j = 0, k = 0; i < n; i++, j += 4, k += 3) {
-    const r = px[j], g = px[j + 1], b = px[j + 2];
-    cur[k] = r; cur[k + 1] = g; cur[k + 2] = b;
-    ra += r; ga += g; ba += b;
-    if (prev && maskHeld[i] < 16) {
-      r0 += prev[k]; g0 += prev[k + 1]; b0 += prev[k + 2];
-      r1 += r; g1 += g; b1 += b;
-      count++;
-    }
+    out[k] = px[j]; out[k + 1] = px[j + 1]; out[k + 2] = px[j + 2];
   }
-  light.prev = cur;
-  // culoarea medie a imaginii: cu ea se umple fundalul cât nu e deloc învățat
-  light.mean = [ra / n / 255, ga / n / 255, ba / n / 255];
-  if (count < n * 0.2 || r0 < 1 || g0 < 1 || b0 < 1) return null;
-  const clamp = (v) => (v < 0.5 ? 0.5 : v > 2 ? 2 : v);
-  const p = light.pending;
-  p[0] *= clamp(r1 / r0); p[1] *= clamp(g1 / g0); p[2] *= clamp(b1 / b0);
-  if (Math.abs(p[0] - 1) < 0.02 && Math.abs(p[1] - 1) < 0.02 && Math.abs(p[2] - 1) < 0.02) return null;
-  light.pending = [1, 1, 1];
-  return p;
+  return out;
 }
 
 function segment(view, bitmap, ts) {
@@ -373,47 +521,42 @@ function process(bitmap, wantOutput, split, frameTs, needFace) {
   const active = effect.state !== 'present';
 
   renderer.setFrame(bitmap);
+  // la orice cadru, nu doar când se calculează silueta: o vedere nouă are fotografia din primul ei cadru
+  syncPhoto(view);
 
-  // silueta și fundalul gol
-  // cât cadrul pare gol, silueta se caută la fiecare analiză: fotografia de fundal se sprijină pe ea
-  const doSeg = wantOutput || active || view.frames % SEG_EVERY_IDLE === 0 || !person.seen || view.emptySince > 0;
+  // silueta, fotografia camerei goale și potrivirea ei
+  // cât cadrul pare gol, silueta se caută la fiecare analiză: fotografia se sprijină pe ea
+  const doSeg = wantOutput || active || view.frames % SEG_EVERY_IDLE === 0 || !person.seen || view.taker.watching;
   if (doSeg && segment(view, bitmap, ts)) {
-    // o cădere bruscă a siluetei cât omul e ascuns e, cel mai probabil, o detecție ratată:
-    // atunci, în locul unde stătea el nu adun fundal, ca să nu apară în imagine
-    const suspect = active && person.area < 0.5 * person.areaSlow;
-    person.areaSlow += (person.area - person.areaSlow) * (suspect ? 0.03 : 0.2);
-    if (!suspect && person.area > 0.01) {
-      person.safeBox = [person.x0 - 0.08, person.y0 - 0.08, person.x1 + 0.08, person.y1 + 0.08];
-    }
-    lightGain(view); // ține la zi culoarea medie a imaginii, pentru fundalul complet necunoscut
-    // cadru gol: nici siluetă, nici mână, nici față la ultima căutare. Ținut așa aproape o secundă,
-    // se fotografiază ca fundal și rămâne: cât stă omul în față, niciun pixel din el nu se mai rescrie.
-    const empty = person.area < 0.003 && lastHands.length === 0 && !faceNow;
-    if (!empty) {
-      view.emptySince = 0;
-      view.emptyTaken = false;
-    } else if (!view.emptySince) {
-      view.emptySince = now;
-    }
-    renderer.setMask(view.maskHeld, view.maskW, view.maskH);
-    if (empty && !view.emptyTaken && now - view.emptySince >= EMPTY_HOLD_MS) {
-      // fotografia se ia pe tot cadrul, fără nicio mască: urma siluetei din analizele dinainte
-      // (maskHeld) se stinge abia în câteva secunde și ar lăsa nefotografiat locul pe unde a ieșit omul
-      view.maskHeld.fill(0);
-      renderer.setMask(view.maskHeld, view.maskW, view.maskH);
-      renderer.learnPlate(1);
-      // „salvat” doar dacă fundalul e într-adevăr întreg; altfel se încearcă din nou la analiza următoare
-      if (renderer.plateCoverage() >= 0.99) {
-        view.locked = true;
-        view.emptyTaken = true;
-      }
-    } else if (!view.locked) {
-      // cât n-a ieșit niciodată din cadru, fundalul se adună din ce se vede pe lângă el, dar un
-      // punct odată aflat nu se mai rescrie (rata 0): altfel, ce scapă siluetei (un tricou alb pe
-      // perete alb, ce ține omul pe umăr) se scurge cadru după cadru în fundal și rămâne ca o fantomă.
-      renderer.learnPlate(0, suspect ? person.safeBox : null);
-    }
     renderer.setMask(view.maskNow, view.maskW, view.maskH);
+    const small = readRgb(view.segCtx, view.maskW, view.maskH);
+    const motion = frameMotion(view.prevSmall, small);
+    view.prevSmall = small;
+    // cadru gol: nici siluetă, nici mână, nici față la ultima căutare
+    const empty = person.area < 0.003 && lastHands.length === 0 && !faceNow;
+    const verdict = view.taker.update(now, { empty, motion });
+    if (verdict === 'snap') {
+      closeBitmap(view.candidate);
+      view.candidate = renderer.snapshot();
+    } else if (verdict === 'drop') {
+      closeBitmap(view.candidate);
+      view.candidate = null;
+    } else if (verdict === 'commit') {
+      commitPhoto(view, now);
+    }
+    // fotografia se mai potrivește cu ce se vede departe de om?
+    if (photo && !empty && now - view.lastCheckAt >= PHOTO_CHECK_MS) {
+      view.lastCheckAt = now;
+      const result = comparePhoto({ photo: view.photoSmall, frame: small, mask: view.maskHeld, w: view.maskW, h: view.maskH });
+      view.health.update(now, result);
+      if (result.ok) {
+        view.lastChanged = result.changed;
+        // lumina se ia doar dintr-o scenă care încă seamănă cu fotografia: cu camera mutată, cifra n-ar însemna nimic
+        if (result.changed <= GAIN_MAX_CHANGED) {
+          for (let c = 0; c < 3; c++) view.gain[c] += (result.gain[c] - view.gain[c]) * GAIN_SMOOTH;
+        }
+      }
+    }
   }
 
   // mâna și fața
@@ -440,11 +583,16 @@ function process(bitmap, wantOutput, split, frameTs, needFace) {
   const graceMs = Math.min(300, 2.5 * sampleGap);
   const g = gesture.update({ t: now, aspect, hands: lastHands, face, graceMs });
   if (!g.pose) holdConsumed = false;
-  if (g.triggered) { holdConsumed = true; trigger(now); }
+  if (g.triggered) { holdConsumed = true; trigger(now, view); }
 
+  // nu se arată niciodată o imagine fără fotografie
+  if (!photo && effect.state !== 'present') resetEffect();
   const tick = effect.tick(now);
   const transitioning = tick.state === 'vanishing' || tick.state === 'returning';
-  const charge = holdConsumed || transitioning ? 0 : g.progress;
+  // fără fotografie bună nu se schimbă nimic în imaginea trimisă, nici lumina de la degete
+  const blocked = tick.state === 'present' && !canHide(view, now);
+  const charge = holdConsumed || transitioning || blocked ? 0 : g.progress;
+  trackNotes(now, view, tick.state);
   const fx = tick.state !== 'present' || charge > 0 || config.debug;
 
   let out = null;
@@ -456,7 +604,8 @@ function process(bitmap, wantOutput, split, frameTs, needFace) {
     params.charge = charge;
     params.tip = g.tip;
     params.time = now / 1000;
-    params.fallback = view.light.mean;
+    params.plateFit = view.fit;
+    params.plateGain = view.gain;
     params.debug = config.debug
       ? { points: lastHands.flat(), zone: face ? foreheadZone(face, aspect) : null }
       : null;
@@ -487,8 +636,9 @@ function writeStatus(now, state, view, w, h) {
   const status = {
     t: Date.now(),
     state,
-    coverage: Math.round(view.renderer.plateCoverage() * 100),
-    locked: view.locked,
+    photo: photoState(view),
+    photoDiff: Math.round(view.lastChanged * 1000) / 10,
+    drops: [...views.values()].reduce((sum, v) => sum + v.health.drops, 0),
     fps: Math.round(fps * 10) / 10,
     ms: Math.round(avgMs * 10) / 10,
     width: w,

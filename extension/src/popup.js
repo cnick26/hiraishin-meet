@@ -11,6 +11,13 @@ const STATE_TEXT = {
   returning: 'Revii…',
 };
 
+// Ce spune fereastra despre fotografia camerei goale, după `status.photo`.
+const PHOTO_TEXT = {
+  good: 'Am imaginea camerei goale: gestul te ascunde.',
+  none: 'N-am încă imaginea camerei goale. Ieși două secunde cu totul din cadru.',
+  stale: 'Imaginea camerei goale nu mai e bună (s-a mișcat camera sau s-a schimbat lumina). Ieși iar două secunde din cadru.',
+};
+
 async function load() {
   const cfg = await chrome.storage.local.get(['enabled', 'otherSites', 'debug', 'status']);
   $('enabled').checked = cfg.enabled !== false;
@@ -32,44 +39,38 @@ async function load() {
 function render(status, enabled) {
   const fresh = status && !status.error && Date.now() - status.t < FRESH_MS;
   const line = $('status-line');
-  const bar = $('plate-bar');
   const text = $('plate-text');
-  $('toggle').disabled = !enabled || !fresh;
+  // cât ești în cadru, „Dispari” nu merge fără o fotografie bună; „Revino” merge mereu
+  const blocked = fresh && status.state === 'present' && status.photo !== 'good';
+  $('toggle').disabled = !enabled || !fresh || blocked;
   $('relearn').disabled = !enabled || !fresh;
 
   $('diag').hidden = true;
   if (!enabled) {
     line.textContent = 'Oprită. Camera merge neatinsă.';
-    bar.hidden = true;
     text.hidden = true;
     return;
   }
   if (status && status.error && Date.now() - status.t < 10 * 60 * 1000) {
     line.textContent = 'Prelucrarea imaginii nu merge pe calculatorul ăsta. Camera merge neatinsă.';
-    bar.hidden = true;
     text.hidden = false;
     text.textContent = `Ce a spus browserul: ${status.error}`;
     return;
   }
   if (!fresh) {
     line.textContent = 'Aștept o cameră pornită într-un apel.';
-    bar.hidden = true;
     text.hidden = true;
     return;
   }
   line.textContent = STATE_TEXT[status.state] || STATE_TEXT.present;
   $('toggle').textContent = status.state === 'absent' ? 'Revino' : 'Dispari';
-  bar.hidden = false;
   text.hidden = false;
-  $('plate-fill').style.width = `${status.coverage}%`;
   const seen = [
     status.person ? 'te văd' : 'nu văd pe nimeni',
     status.face ? 'fața da' : 'fața nu',
     status.hands ? `mâini: ${status.hands}` : 'nicio mână',
   ].join(', ');
-  const advice = status.locked ? '' : ' Ieși două secunde din cadru ca să-l salvez curat.';
-  const plate = status.locked ? 'Fundal salvat cu cadrul gol.' : `Fundal adunat pe lângă tine: ${status.coverage}%.`;
-  text.textContent = `${plate}${advice} Acum: ${seen}. ${status.fps} analize/s, ${status.width}×${status.height}.`;
+  text.textContent = `${PHOTO_TEXT[status.photo] || PHOTO_TEXT.none} Acum: ${seen}. ${status.fps} analize/s, ${status.width}×${status.height}.`;
   $('diag').hidden = !status.diag;
   if (status.diag) $('diag').textContent = describe(status.diag);
 }

@@ -3,9 +3,10 @@
 // Ține trei lucruri pe placa video:
 //   - cadrul curent al camerei;
 //   - masca persoanei (mică, venită de la MediaPipe);
-//   - „fundalul gol”: imaginea camerei fără om, adunată din zonele în care
-//     masca spune că nu e nimeni. Unde omul a stat mereu, fundalul nu e
-//     cunoscut și se umple din vecinătate (din nivelurile mip ale texturii).
+//   - fotografia camerei goale: un cadru luat cât nu era nimeni în imagine
+//     (vezi core/photo.js). Poate avea altă mărime decât cadrul; la desen se
+//     decupează centrat pe formatul lui (u_plateFit) și se aduce la lumina de
+//     acum a camerei (u_plateGain).
 //
 // Convenție: în toate texturile, rândul t = 0 e marginea de sus a imaginii.
 
@@ -19,45 +20,6 @@ void main() {
   gl_Position = vec4(a_pos, 0.0, 1.0);
 }`;
 
-// Actualizarea fundalului gol: ia din cadru doar ce e sigur în afara omului.
-const FRAG_PLATE = `#version 300 es
-precision highp float;
-in vec2 v_uv;
-out vec4 o;
-uniform sampler2D u_frame;
-uniform sampler2D u_mask;
-uniform sampler2D u_prev;
-uniform float u_rate;
-uniform float u_aspect;
-uniform float u_dilate;
-uniform vec4 u_protect;     // x0, y0, x1, y1: zonă în care nu se adună nimic (x1 < x0 = fără)
-uniform vec3 u_gain;        // cât s-a schimbat lumina camerei de la ultima corecție
-
-float dilated(vec2 uv) {
-  float m = texture(u_mask, uv).r;
-  for (int i = 0; i < 8; i++) {
-    float a = 6.2831853 * float(i) / 8.0;
-    vec2 d = vec2(cos(a) / u_aspect, sin(a));
-    m = max(m, texture(u_mask, uv + d * u_dilate).r);
-    m = max(m, texture(u_mask, uv + d * u_dilate * 0.5).r);
-  }
-  return m;
-}
-
-void main() {
-  vec4 prev = texture(u_prev, v_uv);
-  vec3 f = texture(u_frame, v_uv).rgb;
-  float bg = 1.0 - smoothstep(0.06, 0.3, dilated(v_uv));
-  if (v_uv.x > u_protect.x && v_uv.x < u_protect.z && v_uv.y > u_protect.y && v_uv.y < u_protect.w) bg = 0.0;
-  if (prev.a < 0.5) {
-    o = bg > 0.6 ? vec4(f, 1.0) : vec4(0.0);
-  } else {
-    // ce e ascuns după om nu se poate reînvăța, dar urmează schimbarea de lumină a restului
-    vec3 base = prev.rgb * mix(u_gain, vec3(1.0), bg);
-    o = vec4(mix(base, f, bg * u_rate), 1.0);
-  }
-}`;
-
 const FRAG_COMPOSE = `#version 300 es
 precision highp float;
 in vec2 v_uv;
@@ -66,10 +28,10 @@ uniform sampler2D u_frame;
 uniform sampler2D u_mask;
 uniform sampler2D u_plate;
 uniform float u_aspect;
-uniform float u_maxLod;
 uniform float u_time;
 uniform float u_seed;
-uniform vec3 u_fallback;    // culoarea medie a imaginii, pentru fundalul complet necunoscut
+uniform vec2 u_plateFit;    // cu cât se înmulțesc coordonatele față de centru, ca fotografia să intre pe formatul cadrului
+uniform vec3 u_plateGain;   // cât s-a schimbat lumina camerei de la fotografie
 uniform vec2 u_center;
 uniform vec4 u_bbox;        // x0, y0, x1, y1 ale persoanei
 uniform float u_plateMix;
@@ -97,23 +59,6 @@ const vec3 YEL = vec3(1.0, 0.82, 0.18);
 const vec3 AMB = vec3(1.0, 0.55, 0.08);
 
 float hash(float n) { return fract(sin(n * 127.1 + u_seed * 311.7) * 43758.5453); }
-
-vec3 plateFill(vec2 uv) {
-  vec4 acc = textureLod(u_plate, uv, 0.0);
-  if (acc.a > 0.999) return acc.rgb;
-  for (int i = 1; i <= 12; i++) {
-    float l = float(i);
-    if (l > u_maxLod) break;
-    vec4 s = textureLod(u_plate, uv, l);
-    float w = (1.0 - acc.a) * clamp(s.a * 3.0, 0.0, 1.0);
-    acc.rgb += w * s.rgb / max(s.a, 1e-4);
-    acc.a += w;
-    if (acc.a > 0.995) break;
-  }
-  // nimic învățat nicăieri: o culoare plină, nu imaginea camerei (în care e omul)
-  if (acc.a < 0.01) return u_fallback;
-  return acc.rgb / acc.a;
-}
 
 float softMask(vec2 uv) {
   float m = texture(u_mask, uv).r;
@@ -143,7 +88,7 @@ void main() {
   vec3 lit = vec3(0.0);
   if (u_layer != 2) {
     col = texture(u_frame, uvb).rgb;
-    if (u_plateMix > 0.001) col = mix(col, plateFill(uvb), u_plateMix);
+    if (u_plateMix > 0.001) col = mix(col, texture(u_plate, clamp(vec2(0.5) + (uvb - vec2(0.5)) * u_plateFit, 0.0, 1.0)).rgb * u_plateGain, u_plateMix);
   }
 
   // persoana, strânsă pe orizontală spre o linie de lumină
@@ -307,7 +252,6 @@ export function createRenderer() {
   let lost = false;
   canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); lost = true; });
 
-  const plateProg = program(gl, FRAG_PLATE);
   const composeProg = program(gl, FRAG_COMPOSE);
 
   const vao = gl.createVertexArray();
@@ -321,31 +265,27 @@ export function createRenderer() {
   gl.disable(gl.DEPTH_TEST);
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
 
-  function texture(minFilter) {
+  function texture() {
     const t = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, t);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, minFilter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     return t;
   }
 
-  const frameTex = texture(gl.LINEAR);
-  const maskTex = texture(gl.LINEAR);
+  const frameTex = texture();
+  const maskTex = texture();
   // până vine prima mască, textura ei e un singur punct gol („nimeni în imagine”)
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 1, 1, 0, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array([0]));
-  const plates = [texture(gl.LINEAR_MIPMAP_LINEAR), texture(gl.LINEAR_MIPMAP_LINEAR)];
-  const fbos = [gl.createFramebuffer(), gl.createFramebuffer()];
-  const probeFbo = gl.createFramebuffer();
+  const photoTex = texture();
 
   let width = 0;
   let height = 0;
-  let maxLod = 0;
-  let current = 0; // indexul texturii de fundal valabile
   let maskW = 0;
   let maskH = 0;
-  let hasMask = false;
+  let hasPhoto = false;
   const seed = Math.random();
 
   function allocate(w, h) {
@@ -353,46 +293,32 @@ export function createRenderer() {
     height = h;
     canvas.width = w;
     canvas.height = h;
-    maxLod = Math.floor(Math.log2(Math.max(w, h)));
-    for (let i = 0; i < 2; i++) {
-      gl.bindTexture(gl.TEXTURE_2D, plates[i]);
-      gl.texStorage2D(gl.TEXTURE_2D, maxLod + 1, gl.RGBA8, w, h);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, fbos[i]);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, plates[i], 0);
-    }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    resetPlate();
   }
 
-  function resetPlate() {
-    if (!width) return;
-    gl.clearColor(0, 0, 0, 0);
-    for (let i = 0; i < 2; i++) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, fbos[i]);
-      gl.viewport(0, 0, width, height);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      gl.bindTexture(gl.TEXTURE_2D, plates[i]);
-      gl.generateMipmap(gl.TEXTURE_2D);
-    }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-  }
-
-  /** Încarcă un cadru (ImageBitmap). La schimbarea dimensiunii, fundalul se ia de la capăt. */
+  /** Încarcă un cadru (ImageBitmap). Fotografia camerei goale rămâne: e a ei, cu mărimea ei. */
   function setFrame(bitmap) {
-    if (bitmap.width !== width || bitmap.height !== height) {
-      // texStorage2D e definitiv: la altă dimensiune, texturile de fundal se refac
-      if (width) {
-        for (let i = 0; i < 2; i++) {
-          gl.deleteTexture(plates[i]);
-          plates[i] = texture(gl.LINEAR_MIPMAP_LINEAR);
-        }
-      }
-      allocate(bitmap.width, bitmap.height);
-    }
+    if (bitmap.width !== width || bitmap.height !== height) allocate(bitmap.width, bitmap.height);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, frameTex);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
+  }
+
+  /** Fotografia camerei goale (ImageBitmap, orice mărime), cu aceeași orientare ca un cadru. */
+  function setPhoto(bitmap) {
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, photoTex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
+    hasPhoto = true;
+  }
+
+  function clearPhoto() {
+    if (!hasPhoto) return;
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, photoTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+    hasPhoto = false;
   }
 
   /** Masca persoanei: Uint8Array w*h, 255 = om, rândul 0 sus. */
@@ -406,7 +332,6 @@ export function createRenderer() {
     } else {
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RED, gl.UNSIGNED_BYTE, data);
     }
-    hasMask = true;
   }
 
   function bind(unit, tex) {
@@ -415,56 +340,11 @@ export function createRenderer() {
   }
 
   /**
-   * Adună în fundalul gol ce e în afara măștii încărcate cu setMask.
-   * @param {number} rate cât din cadrul nou intră la o trecere, 0..1
-   * @param {number[]|null} protect [x0,y0,x1,y1]: zonă lăsată neatinsă
-   * @param {number[]|null} gain [r,g,b]: corecție de lumină pentru ce e ascuns după om
-   */
-  function learnPlate(rate, protect = null, gain = null) {
-    if (!hasMask || !width) return;
-    const next = 1 - current;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fbos[next]);
-    gl.viewport(0, 0, width, height);
-    gl.useProgram(plateProg.p);
-    gl.bindVertexArray(vao);
-    bind(0, frameTex);
-    bind(1, maskTex);
-    bind(2, plates[current]);
-    const u = plateProg.u;
-    gl.uniform1f(u.u_toCanvas, 0);
-    gl.uniform1i(u.u_frame, 0);
-    gl.uniform1i(u.u_mask, 1);
-    gl.uniform1i(u.u_prev, 2);
-    gl.uniform1f(u.u_rate, rate);
-    gl.uniform1f(u.u_aspect, width / height);
-    gl.uniform1f(u.u_dilate, 0.035);
-    if (protect) gl.uniform4f(u.u_protect, protect[0], protect[1], protect[2], protect[3]);
-    else gl.uniform4f(u.u_protect, 1, 1, 0, 0);
-    if (gain) gl.uniform3f(u.u_gain, gain[0], gain[1], gain[2]);
-    else gl.uniform3f(u.u_gain, 1, 1, 1);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    current = next;
-    bind(2, plates[current]);
-    gl.generateMipmap(gl.TEXTURE_2D);
-  }
-
-  /** Cât din fundal e cunoscut, 0..1. Citește un singur pixel (ultimul nivel mip). */
-  function plateCoverage() {
-    if (!width) return 0;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, probeFbo);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, plates[current], maxLod);
-    const px = new Uint8Array(4);
-    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    return px[3] / 255;
-  }
-
-  /**
    * Desenează cadrul de ieșire și îl întoarce ca ImageBitmap.
    * @param {object} fx parametrii din timeline.js plus: center {x,y}, bbox [x0,y0,x1,y1],
    *   charge 0..1, tip {x,y}|null, time (secunde), debug {points:[{x,y}], zone}|null,
-   *   layer 0|1|2 (totul; imaginea fără lumini; doar luminile, cu transparență)
+   *   layer 0|1|2 (totul; imaginea fără lumini; doar luminile, cu transparență),
+   *   plateFit [sx,sy] (implicit [1,1]) și plateGain [r,g,b] (implicit [1,1,1]) pentru fotografie
    */
   function compose(fx) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -473,21 +353,22 @@ export function createRenderer() {
     gl.bindVertexArray(vao);
     bind(0, frameTex);
     bind(1, maskTex);
-    bind(2, plates[current]);
+    bind(2, photoTex);
     const u = composeProg.u;
     gl.uniform1f(u.u_toCanvas, 1);
     gl.uniform1i(u.u_frame, 0);
     gl.uniform1i(u.u_mask, 1);
     gl.uniform1i(u.u_plate, 2);
     gl.uniform1f(u.u_aspect, width / height);
-    gl.uniform1f(u.u_maxLod, maxLod);
     gl.uniform1f(u.u_time, fx.time % 1000);
     gl.uniform1f(u.u_seed, seed);
     gl.uniform2f(u.u_center, fx.center.x, fx.center.y);
     gl.uniform4f(u.u_bbox, fx.bbox[0], fx.bbox[1], fx.bbox[2], fx.bbox[3]);
     gl.uniform1f(u.u_plateMix, fx.plateMix);
-    const fb = fx.fallback || [0.5, 0.5, 0.5];
-    gl.uniform3f(u.u_fallback, fb[0], fb[1], fb[2]);
+    const fit = fx.plateFit || [1, 1];
+    gl.uniform2f(u.u_plateFit, fit[0], fit[1]);
+    const gain = fx.plateGain || [1, 1, 1];
+    gl.uniform3f(u.u_plateGain, gain[0], gain[1], gain[2]);
     gl.uniform1f(u.u_personOpacity, fx.personOpacity);
     gl.uniform1f(u.u_squeeze, fx.squeeze);
     gl.uniform1f(u.u_tint, fx.tint);
@@ -523,9 +404,23 @@ export function createRenderer() {
     return canvas.transferToImageBitmap();
   }
 
+  /**
+   * Cadrul curent al camerei, neatins, la mărimea lui, ca ImageBitmap. Trece prin același
+   * desen ca imaginea de ieșire, cu toți parametrii efectului pe zero: orientarea și culorile
+   * sunt cele ale unui cadru obișnuit.
+   */
+  function snapshot() {
+    return compose({
+      center: { x: 0.5, y: 0.5 }, bbox: [0, 0, 1, 1], time: 0, tip: null, charge: 0, debug: null, layer: 0,
+      plateMix: 0, personOpacity: 0, squeeze: 0, tint: 0, flash: 0, beam: 0, beamWidth: 0.02,
+      ringRadius: 0, ringIntensity: 0, sparkTime: 0, sparkIntensity: 0,
+    });
+  }
+
   /** Eliberează tot ce ține pe placa video. După asta, obiectul nu mai e de folosit. */
   function dispose() {
     lost = true;
+    hasPhoto = false;
     try {
       const ext = gl.getExtension('WEBGL_lose_context');
       if (ext) ext.loseContext();
@@ -535,7 +430,8 @@ export function createRenderer() {
   }
 
   return {
-    setFrame, setMask, learnPlate, plateCoverage, resetPlate, compose, dispose,
+    setFrame, setMask, setPhoto, clearPhoto, compose, snapshot, dispose,
+    get hasPhoto() { return hasPhoto; },
     get lost() { return lost; },
     get software() { return software; },
     get width() { return width; },

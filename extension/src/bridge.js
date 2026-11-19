@@ -1,7 +1,9 @@
 // Lumea izolată a paginii: singurul loc de aici care vede API-urile extensiei.
-// Face două lucruri pentru hook.js (care rulează în lumea paginii și nu le vede):
-//   1. îi spune dacă extensia e pornită pe site-ul ăsta;
-//   2. pune în pagină iframe-ul extensiei, în care se prelucrează imaginea.
+// Face trei lucruri:
+//   1. îi spune lui hook.js (care rulează în lumea paginii și nu vede API-urile extensiei)
+//      dacă extensia e pornită pe site-ul ăsta;
+//   2. pune în pagină iframe-ul extensiei, în care se prelucrează imaginea;
+//   3. arată omului, pe pagina apelului, notele trimise de iframe (ce are de făcut ca să poată dispărea).
 (() => {
   const EVT_ASK = 'ddc:intreaba';
   const EVT_CFG = 'ddc:config';
@@ -16,6 +18,9 @@
   // cu ea, pagina își poate lua bucata nouă a extensiei fără să fie reîncărcată.
   let frameUrl = '';
   try { frameUrl = chrome.runtime.getURL('frame.html'); } catch {}
+  // iframe-ul extensiei își trimite notele de pe această origine; nimic altceva nu e primit
+  let frameOrigin = '';
+  try { frameOrigin = new URL(frameUrl).origin; } catch {}
 
   function active(cfg) {
     const on = cfg.enabled !== false;
@@ -75,5 +80,74 @@
     } catch {
       // fără iframe, hook.js lasă camera neatinsă
     }
+  });
+
+  // ---- nota pentru om ----
+  // Un rând fix, sus, doar în pagina asta. Pagina de apel (Meet) are politică strictă de conținut și
+  // Trusted Types: stilurile vin dintr-o foaie de stil construită, textul se pune cu textContent, iar
+  // drumul ăsta nu folosește chrome.*, ca să meargă și după ce extensia a fost reîncărcată.
+  const NOTE_CSS = `
+    :host { all: initial; position: fixed; top: 16px; left: 0; right: 0; z-index: 2147483647;
+      display: flex; justify-content: center; pointer-events: none; }
+    .note { box-sizing: border-box; max-width: min(560px, calc(100vw - 32px)); margin: 0 16px;
+      padding: 10px 16px 10px 14px; background: #202124; color: #fff; border-left: 4px solid #ffd84d;
+      border-radius: 8px; box-shadow: 0 4px 16px rgb(0 0 0 / 0.35); pointer-events: none;
+      font: 15px/1.4 system-ui, sans-serif; opacity: 0; transition: opacity 0.25s ease; }
+    .note.on { opacity: 1; }
+    .title { font-size: 11px; line-height: 1.3; opacity: 0.55; margin-bottom: 2px; }
+    @media (prefers-reduced-motion: reduce) { .note { transition: none; } }`;
+  const NOTE_ATTR = 'data-ddc-nota';
+  const NOTE_MAX_MS = 120000;
+  const NOTE_DEFAULT_MS = 10000;
+  let noteHost = null;
+  let noteBox = null;
+  let noteText = null;
+  let noteTimer = 0;
+
+  function noteElements() {
+    if (noteHost) return;
+    noteHost = document.createElement('div');
+    const root = noteHost.attachShadow({ mode: 'closed' });
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(NOTE_CSS);
+    root.adoptedStyleSheets = [sheet];
+    noteBox = document.createElement('div');
+    noteBox.className = 'note';
+    noteBox.setAttribute('role', 'status');
+    noteBox.setAttribute('aria-live', 'polite');
+    const title = document.createElement('div');
+    title.className = 'title';
+    title.textContent = 'Dispari din cadru';
+    noteText = document.createElement('div');
+    noteBox.append(title, noteText);
+    root.append(noteBox);
+    document.documentElement.appendChild(noteHost);
+  }
+
+  function hideNote() {
+    clearTimeout(noteTimer);
+    if (!noteHost) return;
+    noteHost.removeAttribute(NOTE_ATTR);
+    noteBox.classList.remove('on');
+  }
+
+  function showNote(kind, text, ms) {
+    clearTimeout(noteTimer);
+    noteElements();
+    noteText.textContent = text;
+    noteHost.setAttribute(NOTE_ATTR, kind);
+    void noteBox.offsetWidth; // la prima arătare, apariția lină pornește de la opacitatea 0
+    noteBox.classList.add('on');
+    noteTimer = setTimeout(hideNote, ms);
+  }
+
+  window.addEventListener('message', (event) => {
+    const data = event.data;
+    if (!frameOrigin || event.origin !== frameOrigin) return;
+    if (!data || data.tag !== 'ddc' || data.type !== 'notice') return;
+    const text = typeof data.text === 'string' ? data.text.slice(0, 400) : '';
+    if (!text) { hideNote(); return; }
+    const ms = Number(data.ms);
+    showNote(String(data.kind || '').slice(0, 32), text, Number.isFinite(ms) && ms > 0 ? Math.min(ms, NOTE_MAX_MS) : NOTE_DEFAULT_MS);
   });
 })();

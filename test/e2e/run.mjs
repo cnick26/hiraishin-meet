@@ -137,6 +137,34 @@ const HELPERS = `(() => {
       for (let i = 0; i < d.length; i += 16) { sum += Math.abs(d[i] - P.kept[i]) + Math.abs(d[i+1] - P.kept[i+1]) + Math.abs(d[i+2] - P.kept[i+2]); n += 3; }
       return sum / n;
     },
+    // un cadru ținut minte sub un nume și cât diferă cadrul curent de el: media pe toată imaginea
+    // și cea mai mare medie pe un pătrat de 32 de puncte (o urmă rămasă într-un loc iese aici)
+    keepAs(name) { P.draw(); (P.named = P.named || {})[name] = { w: canvas.width, h: canvas.height, d: ctx.getImageData(0, 0, canvas.width, canvas.height).data.slice() }; },
+    residue(name) {
+      P.draw();
+      const ref = P.named && P.named[name];
+      if (!ref || ref.w !== canvas.width || ref.h !== canvas.height) return null;
+      const d = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      // lumina de ansamblu se egalează întâi: camera își schimbă expunerea, iar asta nu e „urmă”
+      const sums = [0, 0, 0, 0, 0, 0];
+      for (let i = 0; i < d.length; i += 16) for (let c = 0; c < 3; c++) { sums[c] += ref.d[i + c]; sums[3 + c] += d[i + c]; }
+      const gain = [0, 1, 2].map((c) => (sums[c] > 0 ? sums[3 + c] / sums[c] : 1));
+      const B = 32; let total = 0, n = 0, worst = 0, at = null;
+      for (let by = 0; by + B <= ref.h; by += B) for (let bx = 0; bx + B <= ref.w; bx += B) {
+        let sum = 0;
+        for (let y = by; y < by + B; y += 2) for (let x = bx; x < bx + B; x += 2) {
+          const i = (y * ref.w + x) * 4;
+          for (let c = 0; c < 3; c++) sum += Math.abs(d[i + c] - Math.min(255, ref.d[i + c] * gain[c]));
+        }
+        const mean = sum / (B * B / 4 * 3);
+        total += mean; n++;
+        if (mean > worst) { worst = mean; at = [bx, by]; }
+      }
+      return { mean: total / n, worst, at, gain };
+    },
+    forget(keep) { for (const k of Object.keys(P.named || {})) if (k !== keep) delete P.named[k]; },
+    // nota extensiei de pe pagină (felul ei; textul e într-un loc închis paginii)
+    note() { const el = document.querySelector('[data-ddc-nota]'); return el ? el.getAttribute('data-ddc-nota') : ''; },
     stop() { if (P.stream) for (const t of P.stream.getTracks()) t.stop(); },
     // clonează fluxul ca întreg, oprește originalul și arată clona
     async swapToClone() {
@@ -360,19 +388,19 @@ async function main() {
     if (!loaded) throw new Error('pagina de prelucrare nu a pornit');
 
     // videoul de probă începe cu camera goală și apoi intră omul: aștept începutul lui,
-    // ca fundalul să fie învățat și omul să fie în cadru pe toată durata probei
+    // ca fotografia camerei goale să fie luată și omul să fie în cadru pe toată durata probei
     if (video) {
       const tSync = Date.now();
       let seenEmpty = false;
       while (Date.now() - tSync < 45000) {
         const s = await storageGet('status');
         if (s && !s.person) seenEmpty = true;
-        if (s && s.person && (seenEmpty || (pageHoldsCamera && s.coverage >= 98))) break;
+        if (s && s.person && s.photo === 'good' && (seenEmpty || pageHoldsCamera)) break;
         await sleep(250);
       }
       await sleep(2000);
       status = await storageGet('status');
-      console.log(`      (potrivit cu videoul de probă în ${((Date.now() - tSync) / 1000).toFixed(1)} s; om în cadru: ${status.person}, fundal învățat: ${status.coverage}%)`);
+      console.log(`      (potrivit cu videoul de probă în ${((Date.now() - tSync) / 1000).toFixed(1)} s; om în cadru: ${status.person}, imaginea camerei goale: ${status.photo})`);
     }
 
     // 3. repaus: cadrele curg neatinse
@@ -385,6 +413,57 @@ async function main() {
     console.log(`stare în repaus: ${JSON.stringify(status)}`);
     await saveShot(page, '01-repaus');
     await control.screenshot({ path: path.join(shotsDir, '01-fereastra-extensiei.png') }).catch(() => {});
+    // 3b. fără imaginea camerei goale, omul nu e ascuns: i se spune pe pagină ce are de făcut
+    if (video && isLocal) {
+      await storageSet({ cmd: { name: 'relearn', id: Date.now() } });
+      await sleep(3600);
+      status = await storageGet('status');
+      const asked = await page.evaluate(() => window.__proba.note());
+      check('cu imaginea camerei goale uitată și omul în cadru, pagina arată nota care îi cere să iasă', status.photo === 'none' && asked === 'need',
+        `imaginea camerei goale: ${status.photo}; nota: ${asked || 'niciuna'}`);
+      await storageSet({ cmd: { name: 'toggle', id: Date.now() } });
+      const flow = await page.evaluate(() => window.__proba.fps(1200));
+      status = await storageGet('status');
+      const refused = await page.evaluate(() => window.__proba.note());
+      await saveShot(page, '03b-refuzat');
+      await page.screenshot({ path: path.join(shotsDir, '03b-pagina-cu-nota.png') }).catch(() => {});
+      await control.screenshot({ path: path.join(shotsDir, '03b-fereastra-extensiei-fara-fotografie.png') }).catch(() => {});
+      // cadrele neatinse vin în ritmul camerei; un efect pornit le-ar fi rărit
+      check('fără imaginea camerei goale, comanda nu ascunde pe nimeni și camera trece neatinsă',
+        status.state === 'present' && refused === 'refused' && flow.fps >= 24,
+        `stare ${status.state}; nota: ${refused || 'niciuna'}; ${flow.fps.toFixed(1)} cadre/s`);
+
+      // videoul se reia: cadrul e iar gol, fotografia se ia singură și nota spune că se poate.
+      // Din cadrele goale țin unul minte: cu el se compară apoi imaginea „ascuns”.
+      const tWait = Date.now();
+      const taken = [];
+      let sawReady = false;
+      let again = null;
+      let emptyAt = 0;
+      while (Date.now() - tWait < 60000) {
+        if ((await page.evaluate(() => window.__proba.note())) === 'ready') sawReady = true;
+        again = await storageGet('status');
+        if (again && !again.person && !emptyAt) emptyAt = Date.now();
+        if (emptyAt && again && !again.person && taken.length < 14) {
+          const name = `gol-${taken.length}`;
+          await page.evaluate((n) => window.__proba.keepAs(n), name);
+          taken.push({ name, at: Date.now() });
+        }
+        if (emptyAt && again && again.person && again.photo === 'good') break;
+        await sleep(200);
+      }
+      const tPerson = Date.now();
+      for (let i = 0; i < 8 && !sawReady; i++) { await sleep(250); sawReady = (await page.evaluate(() => window.__proba.note())) === 'ready'; }
+      check('după ce cadrul a fost iar gol, fotografia e luată din nou și nota spune că acum se poate',
+        !!again && again.photo === 'good' && sawReady, `după ${((tPerson - tWait) / 1000).toFixed(1)} s; imaginea camerei goale: ${again ? again.photo : '?'}; nota „gata” văzută: ${sawReady ? 'da' : 'nu'}`);
+      // starea vine cu până la o secundă întârziere, iar omul intră în cadru treptat: iau cadrul
+      // ținut minte cu cel puțin două secunde înainte ca starea să-l arate pe om
+      const early = taken.filter((c) => c.at <= tPerson - 2000);
+      const pick = early.length ? early[early.length - 1] : taken[0];
+      if (pick) { result.emptyRef = pick.name; await page.evaluate((n) => window.__proba.forget(n), pick.name); }
+      await sleep(2500);
+    }
+
     const idleStats = await page.evaluate(() => window.__proba.stats());
     await page.evaluate(() => window.__proba.keep());
 
@@ -420,6 +499,12 @@ async function main() {
       check('imaginea fără om diferă de cea cu om', result.diffAbsent > 2, `diferență medie ${result.diffAbsent.toFixed(1)} din 255`);
     } else {
       console.log(`      (în imagine nu e niciun om; diferența față de repaus: ${result.diffAbsent.toFixed(1)})`);
+    }
+    if (result.emptyRef) {
+      const left = await page.evaluate((n) => window.__proba.residue(n), result.emptyRef);
+      result.residue = left;
+      check('cât ești ascuns, imaginea e camera goală, fără nicio urmă din om', !!left && left.mean < 3 && left.worst < 10,
+        left ? `diferență față de camera goală, cu lumina egalată: ${left.mean.toFixed(2)} din 255 în medie, ${left.worst.toFixed(2)} în cel mai rău pătrat de 32 de puncte (la ${left.at}); lumina ${left.gain.map((g) => g.toFixed(2)).join(', ')}` : 'fără cadru de comparat');
     }
     const dimsAbsent = await page.evaluate(() => window.__proba.info());
     check('dimensiunea rămâne aceeași și cu efectul pornit',
