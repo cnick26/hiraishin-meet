@@ -10,6 +10,7 @@
 //   node test/e2e/dupa-meet.mjs --video=<fișier .mjpeg cu un om>
 //   --chromium        în Chromium-ul Playwright, nu în Google Chrome instalat
 //   --shots=<folder>  unde salvează câte un cadru din dispariție (implicit test/e2e/.tmp/dupa-meet)
+//   --doar=<variante> doar variantele numite, despărțite prin virgulă
 //
 // Variantele încercate:
 //   main       pagina prelucrează pe firul ei
@@ -228,7 +229,8 @@ async function runVariant(variant) {
 await rm(shotsDir, { recursive: true, force: true });
 await mkdir(shotsDir, { recursive: true });
 if (!video) console.log('fără --video: camera falsă arată modelul de test al browserului, fără om; verificările pe banda din mijloc se sar');
-for (const variant of ['main', 'worker', 'altitimpi', 'fara', 'oprita']) {
+const only = opt('doar') ? opt('doar').split(',') : null;
+for (const variant of ['main', 'worker', 'altitimpi', 'fara', 'oprita'].filter((v) => !only || only.includes(v))) {
   try {
     await runVariant(variant);
   } catch (err) {
