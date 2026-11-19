@@ -28,6 +28,12 @@ const parentWindow = window.parent;
 const parentOrigin = (location.ancestorOrigins && location.ancestorOrigins[0]) || '*';
 const url = (path) => chrome.runtime.getURL(path);
 
+// Extensia a fost reîncărcată sau scoasă cât pagina era deschisă: pagina asta a rămas în picioare,
+// dar tăiată de setări (nu mai aude comutatoarele și nu-și mai poate scrie starea).
+function orphaned() {
+  try { return !chrome.runtime || !chrome.runtime.id; } catch { return true; }
+}
+
 function post(msg, transfer, target = parentWindow, origin = parentOrigin) {
   try {
     target.postMessage({ tag: TAG, ...msg }, origin, transfer || []);
@@ -461,7 +467,8 @@ function writeStatus(now, state, view, w, h) {
     face: now - lastFaceAt <= FACE_HOLD_MS,
   };
   if (lastDiag) status.diag = lastDiag;
-  chrome.storage.local.set({ status }).catch(() => {});
+  // scrisul stării nu are voie să coste un cadru
+  try { chrome.storage.local.set({ status }).catch(() => {}); } catch {}
 }
 
 // ---- când prelucrarea se rupe ----
@@ -469,7 +476,9 @@ function writeStatus(now, state, view, w, h) {
 function giveUp(reason) {
   dead = true;
   resetEffect();
-  chrome.storage.local.set({ status: { t: Date.now(), error: String(reason).slice(0, 200) } }).catch(() => {});
+  try {
+    chrome.storage.local.set({ status: { t: Date.now(), error: String(reason).slice(0, 200) } }).catch(() => {});
+  } catch {}
   post({ type: 'failed' });
 }
 
@@ -497,6 +506,12 @@ function onMessage(event) {
   if (data.type === 'reset') { resetEffect(); return; }
   if (data.type !== 'frame') return;
   const bitmap = data.bitmap;
+  if (!dead && orphaned()) {
+    // mă opresc și îi spun paginii să ceară bucata nouă a extensiei; până vine, camera trece neatinsă
+    dead = true;
+    resetEffect();
+    post({ type: 'failed', orphan: true });
+  }
   // dacă acest cadru nu poate fi prelucrat cât omul e ascuns, modul rămâne „fx”:
   // hook.js repetă atunci ultima imagine desenată în loc să arate cadrul brut
   const hidden = config.enabled && !dead && effect.state !== 'present';

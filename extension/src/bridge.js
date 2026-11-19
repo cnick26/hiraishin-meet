@@ -9,6 +9,11 @@
   const FRAME_ATTR = 'data-ddc-iframe';
 
   const isMeet = location.hostname === 'meet.google.com';
+  // Adresa se ia acum, cât scriptul e încă legat de extensie. Dacă extensia e reîncărcată cu
+  // pagina deschisă, scriptul ăsta rămâne în pagină fără API-urile ei, dar adresa e aceeași:
+  // cu ea, pagina își poate lua bucata nouă a extensiei fără să fie reîncărcată.
+  let frameUrl = '';
+  try { frameUrl = chrome.runtime.getURL('frame.html'); } catch {}
 
   function active(cfg) {
     const on = cfg.enabled !== false;
@@ -39,7 +44,8 @@
     try {
       for (const old of document.querySelectorAll(`iframe[${FRAME_ATTR}]`)) old.remove();
       const iframe = document.createElement('iframe');
-      iframe.src = chrome.runtime.getURL('frame.html');
+      if (!frameUrl) return;
+      iframe.src = frameUrl;
       iframe.setAttribute(FRAME_ATTR, token);
       iframe.setAttribute('aria-hidden', 'true');
       iframe.tabIndex = -1;

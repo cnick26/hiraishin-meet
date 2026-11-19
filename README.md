@@ -19,7 +19,7 @@ Imaginea camerei se prelucrează doar în browserul tău. Extensia nu face nicio
 5. În listă apare „Dispari din cadru”. Dacă vrei iconița la îndemână, apasă piesa de puzzle din bara Chrome și fixeaz-o.
 6. **Reîncarcă pagina de apel** (F5) dacă era deja deschisă. Fără asta extensia nu face nimic în ea.
 
-**De fiecare dată când reîncarci extensia** (săgeata rotundă din `chrome://extensions`, de pildă după ce ai luat o variantă nouă din repo), reîncarcă și pagina de apel. Pagina rămasă deschisă e legată de varianta veche, care nu mai există: camera merge, dar gestul și butoanele nu mai fac nimic, iar oprit/pornit din fereastra extensiei nu o readuce.
+**De fiecare dată când reîncarci extensia** (săgeata rotundă din `chrome://extensions`, de pildă după ce ai luat o variantă nouă din repo), reîncarcă și pagina de apel. Dacă n-o reîncarci, pagina își ia singură, în câteva secunde, partea nouă care prelucrează imaginea (între timp camera trece neatinsă, cu tine în cadru), dar bucata de cod pusă în pagină la încărcarea ei rămâne cea veche până la F5. O variantă nouă e întreagă abia după reîncărcarea paginii.
 
 Folderul trebuie să rămână pe disc cât folosești extensia: Chrome o încarcă de acolo la fiecare pornire. Dacă îl muți, repeți pașii 2-4.
 
@@ -123,7 +123,7 @@ Pe o placă video integrată de laptop (AMD Radeon 610M), la 1280×720: 30 de ca
 Ce se întâmplă când ceva nu merge:
 
 - **Cât ești în cadru**, o eroare a extensiei lasă cadrele să treacă neatinse.
-- **Cât ești ascuns**, un cadru care nu s-a putut prelucra nu iese brut (te-ar arăta): se repetă ultima imagine desenată. Dacă prelucrarea nu-și revine în 3-4 secunde, extensia renunță și camera merge iar neatinsă, **cu tine în ea**. La fel dacă extensia e reîncărcată sau scoasă în timpul apelului (după o reîncărcare, pagina de apel trebuie și ea reîncărcată ca extensia să lucreze din nou). E o alegere: mai bine apari decât să rămâi cu imaginea înghețată într-un apel.
+- **Cât ești ascuns**, un cadru care nu s-a putut prelucra nu iese brut (te-ar arăta): se repetă ultima imagine desenată. Dacă prelucrarea nu-și revine în 3-4 secunde, extensia renunță și camera merge iar neatinsă, **cu tine în ea**. La fel dacă extensia e reîncărcată sau scoasă în timpul apelului (după o reîncărcare, extensia își revine singură în câteva secunde, cu tine în cadru). E o alegere: mai bine apari decât să rămâi cu imaginea înghețată într-un apel.
 - Dacă prelucrarea dă erori cadru după cadru pe placa video, extensia încearcă o dată pe procesor. Dacă nici așa nu merge, se oprește, iar fereastra ei spune asta.
 
 ## Confidențialitate

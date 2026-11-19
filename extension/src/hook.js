@@ -29,6 +29,8 @@
   const BITMAP_TIMEOUT_MS = 1000; // cât aștept copia unui cadru
   const DEAD_AFTER_TIMEOUTS = 4;  // atâtea răspunsuri pierdute la rând: iframe-ul e socotit mort
   const RELINK_EVERY_MS = 30000;  // cât de des încerc să-l pun la loc
+  const RELINK_ORPHAN_MS = 1500;  // după o reîncărcare a extensiei: cât aștept până cer iframe-ul nou
+  const RELINK_TRIES = 6;         // de câte ori îl mai cer dacă nu se încarcă
   const LOAD_TIMEOUT_MS = 30000;  // cât aștept iframe-ul să-și încarce modelele
   const IDLE_UNLOAD_MS = 60000;   // fără nicio cameră pornită, iframe-ul e scos din pagină
 
@@ -77,6 +79,8 @@
     fast: false,     // iframe-ul vede o mână: analiza merge mai des
     timeouts: 0,     // răspunsuri pierdute la rând
     lastRelink: 0,
+    relinkTimer: 0,
+    relinkTries: 0,
     pending: new Map(),
     seq: 0,
     loadTimer: 0,
@@ -101,8 +105,22 @@
     dropPending();
   }
 
+  // Extensia a fost reîncărcată cu pagina deschisă: iframe-ul vechi s-a oprit singur. Cer unul
+  // nou (aceeași adresă, codul nou); dacă nu se încarcă (extensia a fost scoasă), mai încerc rar.
+  function relinkLater(delay) {
+    clearTimeout(link.relinkTimer);
+    link.relinkTimer = setTimeout(() => {
+      if (link.livePipelines === 0 || link.state === 'ready' || link.state === 'loading') return;
+      link.relinkTries++;
+      link.lastRelink = performance.now();
+      ensureLink();
+      if (link.state === 'failed' && link.relinkTries < RELINK_TRIES) relinkLater(RELINK_EVERY_MS);
+    }, delay);
+  }
+
   function unloadLink() {
     clearTimeout(link.loadTimer);
+    clearTimeout(link.relinkTimer);
     dropPending();
     try { if (link.iframe) link.iframe.remove(); } catch {}
     link.iframe = null;
@@ -128,7 +146,11 @@
     link.target = null;
     try { link.origin = new URL(iframe.src).origin; } catch { link.state = 'failed'; return; }
     clearTimeout(link.loadTimer);
-    link.loadTimer = setTimeout(() => { if (link.state === 'loading') failLink(); }, LOAD_TIMEOUT_MS);
+    link.loadTimer = setTimeout(() => {
+      if (link.state !== 'loading') return;
+      failLink();
+      if (link.relinkTries > 0 && link.relinkTries < RELINK_TRIES) relinkLater(RELINK_EVERY_MS);
+    }, LOAD_TIMEOUT_MS);
   }
 
   function pipelineEnded() {
@@ -163,12 +185,19 @@
       link.state = 'ready';
       link.enabled = data.enabled !== false;
       link.mode = 'pass';
+      link.relinkTries = 0;
       clearTimeout(link.loadTimer);
     } else if (data.type === 'config') {
       link.enabled = data.enabled !== false;
       if (!link.enabled) link.mode = 'pass';
     } else if (data.type === 'failed') {
       failLink();
+      if (data.orphan === true) {
+        // nimic din ce a hotărât iframe-ul vechi nu mai e valabil: omul e în cadru, camera trece neatinsă
+        link.hidden = false;
+        link.relinkTries = 0;
+        relinkLater(RELINK_ORPHAN_MS);
+      }
     } else if (data.type === 'mode') {
       // comandă dată din fereastra extensiei sau de la tastatură: efectul începe cu cadrul următor
       if (data.mode === 'fx' || data.mode === 'pass') link.mode = data.mode;
