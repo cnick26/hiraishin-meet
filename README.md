@@ -32,7 +32,7 @@ După instalare, reîncarcă pagina de Meet dacă era deja deschisă.
 
 ### 1. Intră în apel ca de obicei
 
-Extensia pornește singură când Meet îți cere camera. În prima secundă sau două își încarcă modelele; până atunci și oricând nu faci gestul, camera merge mai departe neatinsă.
+Extensia pornește singură când Meet îți cere camera. Întâi își încarcă modelele (o secundă și jumătate pe calculatorul de probă; pe altul poate dura mai mult); până atunci și oricând nu faci gestul, cadrele camerei merg mai departe neatinse.
 
 ### 2. Lasă extensia să învețe fundalul
 
@@ -60,7 +60,7 @@ Fără gest, se poate și așa:
 
 Comenzile ajung doar la fila în care camera merge în acel moment.
 
-Dacă oprești camera cât ești ascuns, la repornire ești din nou în cadru.
+Dacă oprești camera cât ești ascuns, la repornire ești din nou în cadru (dacă pagina nu ținea deschisă și altă imagine a camerei).
 
 ### Ca să știi sigur dacă ești ascuns
 
@@ -68,9 +68,11 @@ Uită-te la propria imagine din apel: acolo vezi exact ce văd ceilalți. Fereas
 
 ### Pornit și oprit
 
-Comutatorul din fereastra extensiei o oprește de tot: camera merge neatinsă, ca fără extensie.
+Comutatorul din fereastra extensiei o oprește: efectul și gestul dispar pe loc, iar cadrele trec neschimbate.
 
-După ce o pornești sau o oprești, **oprește și repornește camera în apel** (sau reîncarcă pagina). Extensia se agață de cameră în clipa în care pagina o cere, deci schimbarea se vede la următoarea pornire a camerei.
+Ca să iasă cu totul din drum (sau ca să intre, dacă era oprită când ai pornit camera), **oprește și repornește camera în apel** sau reîncarcă pagina. Extensia se agață de cameră în clipa în care pagina o cere: o cameră pornită cu extensia oprită rămâne neatinsă până la următoarea pornire.
+
+Comutatorul pentru Zoom și Teams se aplică abia după ce **reîncarci pagina** lor.
 
 ### Dacă gestul nu e prins
 
@@ -85,17 +87,19 @@ Pragurile (cât de lipite degetele, cât de mare zona frunții, cât se ține) s
 - **Nu șterge umbra și reflexia ta.** Ce se vede din tine în afara siluetei (umbra pe perete, reflexia într-un geam) rămâne în imagine.
 - **Fundalul din spatele tău e o imagine ținută minte, nu una vie.** Cât ești ascuns, ceilalți văd fundalul învățat, împrospătat doar în zonele în care extensia nu vede niciun om. Cine trece prin spatele tău s-ar putea să nu apară deloc sau să apară pe bucăți. Neîncercat cu un om real.
 - **Dacă fundalul nu e învățat deloc** (de pildă stai foarte aproape și acoperi toată imaginea), cât ești ascuns se vede o culoare plină, nu camera goală.
-- **Consumă cât e pornită.** Cât merge camera, extensia caută mâna în imagine de vreo 9 ori pe secundă, chiar dacă nu faci gestul. Pe un laptop pe baterie se simte. Cât nu ai nevoie de ea, oprește-o din comutator.
+- **Consumă cât e pornită.** Cât merge camera, extensia caută mâna în imagine de 7-8 ori pe secundă (de vreo 15, cât e o mână în cadru), chiar dacă nu faci gestul. Pe un laptop pe baterie se simte. Cât nu ai nevoie de ea, oprește-o din comutator.
+- **Nu stinge camera dacă pagina o lasă pornită fără s-o oprească.** O pagină care renunță la cameră fără s-o oprească explicit o lasă aprinsă până închizi fila. Meet o oprește explicit.
 - **Nu merge în aplicațiile instalate** (Zoom sau Teams de desktop), doar în Chrome.
 - **Zoom și Teams în browser:** comutatorul e la „Mai multe”, oprit la instalare. Pe paginile lor fără cont, camera cerută de pagină trece prin extensie; într-un apel real nu a fost încercată.
 - **Efectele de fundal ale Meet** (estompare, fundal virtual): nu a fost încercată împreună cu ele. Extensia îi dă lui Meet o imagine de cameră obișnuită, deci Meet ar trebui să-și pună efectul peste ea; pentru prima încercare, ține-le oprite.
+- **Pe un calculator lent gestul poate să nu fie prins.** Îi trebuie cel puțin vreo 4 analize pe secundă (cifra e în fereastra extensiei). Sub atât rămân butonul și scurtătura.
 - **Două fluxuri de cameră pornite deodată în aceeași pagină** (de pildă o previzualizare și apelul) împart aceeași prelucrare, deci cât ești ascuns fiecare are cam jumătate din cadre. Dacă au mărimi diferite, fiecare își învață fundalul separat.
 
 ## Ce a fost probat și ce nu
 
 | Ce | Stare |
 |---|---|
-| Chrome 157 și Chromium 159 pe Linux, cu cameră falsă, pe o pagină de probă cu regulile de securitate ale Meet | probat automat (`npm run test:e2e`, 27 de verificări) |
+| Chrome 157 și Chromium 159 pe Linux, cu cameră falsă, pe o pagină de probă cu regulile de securitate ale Meet | probat automat (`npm run test:e2e`, 29 de verificări) |
 | `meet.google.com` fără cont: pagina aplicației Meet își cere singură camera, iar cererea trece prin extensie | probat automat |
 | Un apel Meet real, cu oameni | neprobat |
 | Gestul făcut de un om în fața camerei | neprobat; logica lui e testată pe puncte de mână generate, nu pe imagini reale |
@@ -114,8 +118,8 @@ Pe o placă video integrată de laptop (AMD Radeon 610M), la 1280×720: 30 de ca
 
 Ce se întâmplă când ceva nu merge:
 
-- **Cât ești în cadru**, orice eroare a extensiei lasă camera cum era: cadrele trec neatinse.
-- **Cât ești ascuns**, un cadru care nu s-a putut prelucra nu iese brut (te-ar arăta): se repetă ultima imagine desenată. Dacă prelucrarea nu-și revine în 3 secunde, extensia renunță și camera merge iar neatinsă, **cu tine în ea**. La fel dacă extensia e reîncărcată sau scoasă în timpul apelului. E o alegere: mai bine apari decât să rămâi cu imaginea înghețată într-un apel.
+- **Cât ești în cadru**, o eroare a extensiei lasă cadrele să treacă neatinse.
+- **Cât ești ascuns**, un cadru care nu s-a putut prelucra nu iese brut (te-ar arăta): se repetă ultima imagine desenată. Dacă prelucrarea nu-și revine în 3-4 secunde, extensia renunță și camera merge iar neatinsă, **cu tine în ea**. La fel dacă extensia e reîncărcată sau scoasă în timpul apelului. E o alegere: mai bine apari decât să rămâi cu imaginea înghețată într-un apel.
 - Dacă prelucrarea dă erori cadru după cadru pe placa video, extensia încearcă o dată pe procesor. Dacă nici așa nu merge, se oprește, iar fereastra ei spune asta.
 
 ## Confidențialitate

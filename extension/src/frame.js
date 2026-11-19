@@ -19,7 +19,7 @@ const FACE_HOLD_MS = 1000;      // cât mai e bună ultima față văzută (mân
 const FACE_EVERY = 3;           // fața se caută o dată la atâtea cadre analizate
 const SEG_EVERY_IDLE = 3;       // silueta, în repaus, la fel
 const STATUS_EVERY_MS = 1000;
-const STREAM_GAP_MS = 2000;     // o pauză mai lungă între cadre înseamnă că s-a oprit camera
+const LIVE_MS = 2000;           // fila are camera pornită dacă a venit un cadru în ultimele 2 secunde
 const MAX_VIEWS = 3;            // câte mărimi de imagine țin minte deodată
 const ERRORS_BEFORE_RECOVERY = 10;
 
@@ -52,7 +52,6 @@ let spareRenderer = null;  // făcut la pornire ca să aflu dacă există accele
 // deodată două fluxuri de mărimi diferite (o previzualizare și apelul), iar
 // fiecare are fundalul lui învățat.
 const views = new Map();
-let activeView = null;
 
 let frameCount = 0;
 let lastTs = 0;
@@ -152,16 +151,19 @@ function onStorageChanged(changes, area) {
   if (changes.debug) config.debug = changes.debug.newValue === true;
   if (changes.cmd && changes.cmd.newValue) {
     // comenzile sunt pentru fila în care merge camera acum, nu pentru una rămasă deschisă
-    const live = performance.now() - lastFrameAt < STREAM_GAP_MS;
+    const live = performance.now() - lastFrameAt < LIVE_MS;
     if (!config.enabled || !live) return;
     const name = changes.cmd.newValue.name;
-    if (name === 'toggle') trigger(performance.now());
+    if (name === 'toggle') trigger(performance.now(), true);
     else if (name === 'relearn') for (const view of views.values()) view.renderer.resetPlate();
   }
 }
 
-function trigger(now) {
-  if (effect.trigger(now)) transitionStart = now;
+function trigger(now, announce = false) {
+  if (!effect.trigger(now)) return;
+  transitionStart = now;
+  // la o comandă (nu la gest) pagina e încă în repaus: îi spun să-mi trimită fiecare cadru de acum
+  if (announce) post({ type: 'mode', mode: 'fx', hidden: true });
 }
 
 // ---- vederile ----
@@ -170,7 +172,6 @@ function disposeView(key) {
   const view = views.get(key);
   if (!view) return;
   views.delete(key);
-  if (activeView === view) activeView = null;
   view.renderer.dispose();
 }
 
@@ -187,11 +188,17 @@ function getView(w, h) {
       for (const [k, v] of views) if (!oldest || v.usedAt < oldest[1].usedAt) oldest = [k, v];
       disposeView(oldest[0]);
     }
+    let renderer = spareRenderer && !spareRenderer.lost ? spareRenderer : null;
+    spareRenderer = null;
+    if (!renderer) {
+      // dacă placa video nu mai dă un context, mărimea asta rămâne neprelucrată; celelalte merg
+      try { renderer = createRenderer(); } catch { return null; }
+    }
     const maskW = SEG_WIDTH;
     const maskH = Math.max(16, Math.round((SEG_WIDTH * h) / w));
     const segCanvas = new OffscreenCanvas(maskW, maskH);
     view = {
-      renderer: spareRenderer || createRenderer(),
+      renderer,
       segCanvas,
       segCtx: segCanvas.getContext('2d', { alpha: false, willReadFrequently: true }),
       maskW,
@@ -204,7 +211,6 @@ function getView(w, h) {
       frames: 0,
       usedAt: 0,
     };
-    spareRenderer = null;
     views.set(key, view);
   }
   view.usedAt = performance.now();
@@ -311,9 +317,7 @@ function pickFace(result) {
 function process(bitmap, wantOutput) {
   const now = performance.now();
   const gap = now - lastFrameAt;
-  // camera a fost oprită și repornită: omul reapare, ca să nu rămână ascuns fără să știe
-  if (gap > STREAM_GAP_MS) resetEffect();
-  else sampleGap += (gap - sampleGap) * 0.2;
+  if (gap < 1000) sampleGap += (gap - sampleGap) * 0.2;
   lastFrameAt = now;
   // MediaPipe cere timpi strict crescători, în milisecunde întregi
   const ts = Math.max(Math.round(now), lastTs + 1);
@@ -324,8 +328,8 @@ function process(bitmap, wantOutput) {
   const h = bitmap.height;
   const aspect = w / h;
   const view = getView(w, h);
+  if (!view) return null;
   const { renderer, person } = view;
-  activeView = view;
   view.frames++;
   const active = effect.state !== 'present';
 
@@ -357,8 +361,9 @@ function process(bitmap, wantOutput) {
   const face = now - lastFaceAt <= FACE_HOLD_MS ? lastFace : null;
 
   // pe un calculator lent cadrele analizate vin mai rar: pauza îngăduită crește cu ele,
-  // altfel ținerea gestului nu s-ar aduna niciodată
-  const graceMs = Math.min(700, 2.5 * sampleGap);
+  // altfel ținerea gestului nu s-ar aduna niciodată. Plafonul ține gestul cinstit: e nevoie
+  // de cel puțin trei detecții pe jumătatea de secundă, nu de două treceri ale mâinii.
+  const graceMs = Math.min(300, 2.5 * sampleGap);
   const g = gesture.update({ t: now, aspect, hands: lastHands, face, graceMs });
   if (!g.pose) holdConsumed = false;
   if (g.triggered) { holdConsumed = true; trigger(now); }
@@ -386,7 +391,7 @@ function process(bitmap, wantOutput) {
   stats.frames++;
   stats.ms += performance.now() - now;
   if (now - stats.lastStatus >= STATUS_EVERY_MS) writeStatus(now, tick.state, view, w, h);
-  return { mode: fx ? 'fx' : 'pass', fast: lastHands.length > 0, out };
+  return { mode: fx ? 'fx' : 'pass', hidden: tick.state !== 'present', fast: lastHands.length > 0, out };
 }
 
 function writeStatus(now, state, view, w, h) {
@@ -449,11 +454,11 @@ function onMessage(event) {
   // dacă acest cadru nu poate fi prelucrat cât omul e ascuns, modul rămâne „fx”:
   // hook.js repetă atunci ultima imagine desenată în loc să arate cadrul brut
   const hidden = config.enabled && !dead && effect.state !== 'present';
-  let result = { mode: hidden ? 'fx' : 'pass', fast: false, out: null };
+  let result = { mode: hidden ? 'fx' : 'pass', hidden, fast: false, out: null };
   let lastError = null;
   try {
     if (config.enabled && bitmap && tasks && !recovering && !dead) {
-      result = process(bitmap, data.wantOutput === true);
+      result = process(bitmap, data.wantOutput === true) || result;
       errorsInRow = 0;
     }
   } catch (err) {
@@ -463,7 +468,7 @@ function onMessage(event) {
   } finally {
     try { bitmap && bitmap.close(); } catch {}
   }
-  post({ type: 'result', id: data.id, mode: result.mode, fast: result.fast === true, bitmap: result.out },
+  post({ type: 'result', id: data.id, mode: result.mode, hidden: result.hidden === true, fast: result.fast === true, bitmap: result.out },
     result.out ? [result.out] : [], event.source, event.origin);
   if (errorsInRow >= ERRORS_BEFORE_RECOVERY) recover(lastError);
 }

@@ -21,11 +21,14 @@
   const FRAME_ATTR = 'data-ddc-iframe';
   const TAG = 'ddc';
 
-  const GAP_SLOW_MS = 110;        // în repaus, o copie pleacă spre analiză cam de 9 ori pe secundă
+  const GAP_SLOW_MS = 110;        // în repaus, o copie pleacă spre analiză de 7-8 ori pe secundă
   const GAP_FAST_MS = 45;         // cu o mână în cadru, mai des, ca gestul să fie prins sigur
   const ANALYSIS_TIMEOUT_MS = 1500;
   const FX_TIMEOUT_MS = 800;      // cât aștept un cadru desenat până repet ultimul
   const FX_GIVEUP_MS = 3000;      // după atâta timp fără cadre desenate, camera merge iar neatinsă
+  const BITMAP_TIMEOUT_MS = 1000; // cât aștept copia unui cadru
+  const DEAD_AFTER_TIMEOUTS = 4;  // atâtea răspunsuri pierdute la rând: iframe-ul e socotit mort
+  const RELINK_EVERY_MS = 30000;  // cât de des încerc să-l pun la loc
   const LOAD_TIMEOUT_MS = 30000;  // cât aștept iframe-ul să-și încarce modelele
   const IDLE_UNLOAD_MS = 60000;   // fără nicio cameră pornită, iframe-ul e scos din pagină
 
@@ -70,7 +73,10 @@
     state: 'none',   // none | loading | ready | failed
     enabled: true,
     mode: 'pass',    // pass | fx (cerut de iframe pentru cadrele următoare)
+    hidden: false,   // omul e ascuns: un cadru nedesenat nu are voie să iasă brut
     fast: false,     // iframe-ul vede o mână: analiza merge mai des
+    timeouts: 0,     // răspunsuri pierdute la rând
+    lastRelink: 0,
     pending: new Map(),
     seq: 0,
     loadTimer: 0,
@@ -86,9 +92,12 @@
     link.pending.clear();
   }
 
+  // `hidden` rămâne cum era: dacă omul e ascuns, conductele vii repetă ultima imagine
+  // desenată și renunță singure după FX_GIVEUP_MS.
   function failLink() {
     link.state = 'failed';
     link.mode = 'pass';
+    link.timeouts = 0;
     dropPending();
   }
 
@@ -100,6 +109,7 @@
     link.target = null;
     link.state = 'none';
     link.mode = 'pass';
+    link.hidden = false;
   }
 
   function ensureLink() {
@@ -129,6 +139,17 @@
     link.idleTimer = setTimeout(() => { if (link.livePipelines === 0) unloadLink(); }, IDLE_UNLOAD_MS);
   }
 
+  // iframe-ul nu mai răspunde, deși e încă în pagină (extensie reîncărcată, proces căzut)
+  function linkTimedOut() {
+    if (++link.timeouts < DEAD_AFTER_TIMEOUTS) return;
+    failLink();
+    const now = performance.now();
+    if (link.livePipelines > 0 && now - link.lastRelink > RELINK_EVERY_MS) {
+      link.lastRelink = now;
+      ensureLink();
+    }
+  }
+
   function tellFrame(type) {
     try { if (link.target) link.target.postMessage({ tag: TAG, type }, link.origin); } catch {}
   }
@@ -148,6 +169,10 @@
       if (!link.enabled) link.mode = 'pass';
     } else if (data.type === 'failed') {
       failLink();
+    } else if (data.type === 'mode') {
+      // comandă dată din fereastra extensiei sau de la tastatură: efectul începe cu cadrul următor
+      if (data.mode === 'fx' || data.mode === 'pass') link.mode = data.mode;
+      link.hidden = data.hidden === true;
     } else if (data.type === 'result') {
       const p = link.pending.get(data.id);
       if (!p) {
@@ -157,7 +182,9 @@
       }
       link.pending.delete(data.id);
       clearTimeout(p.timer);
+      link.timeouts = 0;
       if (data.mode === 'fx' || data.mode === 'pass') link.mode = data.mode;
+      link.hidden = data.hidden === true;
       link.fast = data.fast === true;
       p.resolve(data.bitmap || null);
     }
@@ -173,7 +200,9 @@
       }
       const id = ++link.seq;
       const timer = setTimeout(() => {
-        if (link.pending.delete(id)) resolve(null);
+        if (!link.pending.delete(id)) return;
+        resolve(null);
+        linkTimedOut();
       }, wantOutput ? FX_TIMEOUT_MS : ANALYSIS_TIMEOUT_MS);
       link.pending.set(id, { resolve, timer });
       try {
@@ -186,6 +215,22 @@
         try { bitmap.close(); } catch {}
         resolve(null);
       }
+    });
+  }
+
+  /** Copia unui cadru, ca imagine. Nu rămâne agățată: după o secundă dă null. */
+  function toBitmap(frame) {
+    return new Promise((resolve) => {
+      let done = false;
+      const timer = setTimeout(() => { if (!done) { done = true; resolve(null); } }, BITMAP_TIMEOUT_MS);
+      createImageBitmap(frame).then(
+        (bitmap) => {
+          clearTimeout(timer);
+          if (done) { try { bitmap.close(); } catch {} return; }
+          done = true;
+          resolve(bitmap);
+        },
+        () => { clearTimeout(timer); if (!done) { done = true; resolve(null); } });
     });
   }
 
@@ -206,6 +251,12 @@
     let failingSince = 0;
     let writeErrors = 0;
 
+    // prima cameră pornită după o pauză: omul e în cadru, orice ar fi fost înainte
+    if (link.livePipelines === 0) {
+      link.hidden = false;
+      link.mode = 'pass';
+      tellFrame('reset');
+    }
     link.livePipelines++;
 
     function dropLastOut() {
@@ -292,13 +343,13 @@
         if (stopped) { try { frame.close(); } catch {} break; }
 
         const linked = link.state === 'ready' && link.enabled;
+        const hiding = link.hidden && link.enabled;
         try {
-          if (linked && link.mode === 'fx') {
-            // efectul rulează: cadrul iese doar desenat
+          if ((linked && link.mode === 'fx') || hiding) {
+            // efectul rulează: cadrul iese desenat
             const timestamp = frame.timestamp;
             const duration = frame.duration ?? undefined;
-            let bitmap = null;
-            try { bitmap = await createImageBitmap(frame); } catch {}
+            const bitmap = linked ? await toBitmap(frame) : null;
             const result = bitmap ? await sendFrame(bitmap, true) : null;
             if (stopped) { if (result) { try { result.close(); } catch {} } frame.close(); break; }
 
@@ -310,15 +361,15 @@
             if (out) {
               frame.close();
               if (lastOut) { try { lastOut.close(); } catch {} }
-              lastOut = out.clone();
+              lastOut = null;
+              try { lastOut = out.clone(); } catch {}
               failingSince = 0;
               await write(out);
               continue;
             }
 
             // cadrul desenat lipsește
-            const stillFx = link.mode === 'fx' && link.state === 'ready' && link.enabled;
-            if (stillFx) {
+            if (link.hidden && link.enabled) {
               const now = performance.now();
               if (!failingSince) failingSince = now;
               if (now - failingSince < FX_GIVEUP_MS) {
@@ -332,23 +383,32 @@
                 continue;
               }
               // prelucrarea nu-și revine: renunț, iar iframe-ul uită că omul era ascuns
+              link.hidden = false;
               link.mode = 'pass';
               tellFrame('reset');
             }
+            // omul e în cadru (ținea gestul sau e pornit modul de reglaj): cadrul trece neatins
             dropLastOut();
             await write(frame);
           } else {
             // repaus: cadrul trece neatins; din când în când pleacă o copie la analiză
-            if (lastOut) dropLastOut();
+            dropLastOut();
             const now = performance.now();
             if (linked && !analysing && now - lastAnalysis >= (link.fast ? GAP_FAST_MS : GAP_SLOW_MS)) {
               lastAnalysis = now;
               analysing = true;
-              createImageBitmap(frame)
-                .then((bitmap) => sendFrame(bitmap, false))
-                .then((result) => { if (result) result.close(); })
-                .catch(() => {})
-                .finally(() => { analysing = false; });
+              // copia se face dintr-o clonă a cadrului, fiindcă originalul pleacă imediat spre pagină
+              let copy = null;
+              try { copy = frame.clone(); } catch {}
+              if (copy) {
+                toBitmap(copy)
+                  .then((bitmap) => { try { copy.close(); } catch {} return bitmap ? sendFrame(bitmap, false) : null; })
+                  .then((result) => { if (result) result.close(); })
+                  .catch(() => {})
+                  .finally(() => { analysing = false; });
+              } else {
+                analysing = false;
+              }
             }
             await write(frame);
           }
@@ -373,6 +433,8 @@
       if (videoTracks.length === 0) return stream;
       if (!(await askActive())) return stream;
       ensureLink();
+      // fără iframe nu am ce face cu cadrele: camera rămâne neatinsă
+      if (link.state === 'failed' || link.state === 'none') return stream;
       for (const track of videoTracks) {
         if (track.readyState !== 'live') continue;
         const wrapped = wrapVideoTrack(track);

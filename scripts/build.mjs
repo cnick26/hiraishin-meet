@@ -89,11 +89,11 @@ if (manifest) {
 // biblioteca
 for (const rel of VENDOR_FILES) {
   if (!isFile(`vendor/tasks-vision/${rel}`)) missing.push(`extension/vendor/tasks-vision/${rel}`);
+}
 
 // fișierele pe care manifestul nu le numește, dar pe care paginile extensiei le încarcă
 for (const rel of ['popup.css', 'src/frame.js', 'src/popup.js', 'src/render.js', 'src/timeline.js', 'src/core/gesture.js', 'src/core/states.js']) {
   if (!isFile(rel)) missing.push(`extension/${rel} (încărcat de o pagină a extensiei)`);
-}
 }
 
 // modelele

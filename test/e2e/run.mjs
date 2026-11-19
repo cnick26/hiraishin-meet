@@ -491,6 +491,33 @@ async function main() {
     await page.evaluate(() => window.__proba.stop());
     await storageSet({ enabled: true });
 
+    // 8b. camera oprită și repornită pe loc cât omul e ascuns: reapare în cadru
+    await page.evaluate(() => window.__proba.open({ video: { width: { ideal: 1280 }, height: { ideal: 720 } } }));
+    let sr = null;
+    for (let i = 0; i < 40; i++) {
+      sr = await storageGet('status');
+      if (sr && !sr.error && Date.now() - sr.t < 1500 && sr.width === 1280) break;
+      await sleep(250);
+    }
+    const before = sr ? sr.state : 'fără stare';
+    await storageSet({ cmd: { name: 'toggle', id: Date.now() } });
+    await sleep(1800);
+    const hiddenState = (await storageGet('status'))?.state;
+    await page.evaluate(() => window.__proba.stop());
+    await page.evaluate(() => window.__proba.open({ video: { width: { ideal: 1280 }, height: { ideal: 720 } } }));
+    const tRe = Date.now();
+    for (let i = 0; i < 40; i++) {
+      sr = await storageGet('status');
+      if (sr && !sr.error && sr.t > tRe + 300) break;
+      await sleep(250);
+    }
+    check('comanda dată cât extensia era oprită nu a ascuns pe nimeni', before === 'present', before);
+    check('camera oprită și repornită pe loc cât omul e ascuns îl readuce în cadru',
+      hiddenState === 'absent' && sr && sr.state === 'present',
+      `${before} → ${hiddenState} → oprit, repornit → ${sr ? sr.state : 'fără stare'}`);
+    await page.evaluate(() => window.__proba.stop());
+    await sleep(300);
+
     // 9. prelucrarea se rupe cât omul e ascuns: nu iese niciun cadru brut; după 3 s extensia renunță
     await page.evaluate(() => window.__proba.open({ video: { width: { ideal: 1280 }, height: { ideal: 720 } } }));
     let st = null;
@@ -499,7 +526,7 @@ async function main() {
       if (st && !st.error && Date.now() - st.t < 1500 && st.width === 1280) break;
       await sleep(250);
     }
-    check('comanda dată cât extensia era oprită nu a ascuns pe nimeni', st && st.state === 'present', st ? st.state : 'fără stare');
+    check('la o nouă pornire a camerei omul e în cadru', st && st.state === 'present', st ? st.state : 'fără stare');
     await storageSet({ cmd: { name: 'toggle', id: Date.now() } });
     await sleep(1800);
     st = await storageGet('status');
