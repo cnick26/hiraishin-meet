@@ -99,7 +99,7 @@ Pragurile (cât de lipite degetele, cât de mare zona frunții, cât se ține) s
 
 | Ce | Stare |
 |---|---|
-| Chrome 157 și Chromium 159 pe Linux, cu cameră falsă, pe o pagină de probă cu regulile de securitate ale Meet | probat automat (`npm run test:e2e`, 29 de verificări) |
+| Chrome 157 și Chromium 159 pe Linux, cu cameră falsă, pe o pagină de probă cu regulile de securitate ale Meet | probat automat (`npm run test:e2e`: 29 de verificări cu un video cu un om, 28 cu modelul de test al browserului) |
 | `meet.google.com` fără cont: pagina aplicației Meet își cere singură camera, iar cererea trece prin extensie | probat automat |
 | Un apel Meet real, cu oameni | neprobat |
 | Gestul făcut de un om în fața camerei | neprobat; logica lui e testată pe puncte de mână generate, nu pe imagini reale |
