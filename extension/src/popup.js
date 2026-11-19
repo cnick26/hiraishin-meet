@@ -37,6 +37,7 @@ function render(status, enabled) {
   $('toggle').disabled = !enabled || !fresh;
   $('relearn').disabled = !enabled || !fresh;
 
+  $('diag').hidden = true;
   if (!enabled) {
     line.textContent = 'Oprită. Camera merge neatinsă.';
     bar.hidden = true;
@@ -70,6 +71,19 @@ function render(status, enabled) {
     ? ' Ieși două secunde din cadru ca să-l învăț pe tot.'
     : '';
   text.textContent = `Fundal învățat: ${status.coverage}%.${advice} Acum: ${seen}. ${status.fps} analize/s, ${status.width}×${status.height}.`;
+  $('diag').hidden = !status.diag;
+  if (status.diag) $('diag').textContent = describe(status.diag);
+}
+
+// Modul de reglaj: ce condiție a gestului e îndeplinită, cu cifra măsurată lângă.
+function describe(diag) {
+  if (!diag.face) return 'Reglaj: nu văd fața, deci nu știu unde e fruntea.';
+  if (!diag.hands.length) return 'Reglaj: nu văd nicio mână.';
+  const mark = (ok) => (ok ? 'da' : 'NU');
+  return diag.hands.map((h, i) => `Reglaj, mâna ${i + 1}: arătător întins ${mark(h.indexExtended)} (${h.index}), `
+    + `mijlociu întins ${mark(h.middleExtended)} (${h.middle}), inelar strâns ${mark(h.ringCurled)} (${h.ring}), `
+    + `mic strâns ${mark(h.pinkyCurled)} (${h.pinky}), vârfuri lipite ${mark(h.tipsTogether)} (${h.tips}), `
+    + `la frunte ${mark(h.inZone)}.`).join(' ');
 }
 
 function bindToggle(id, key) {

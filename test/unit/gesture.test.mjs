@@ -200,3 +200,16 @@ test('pe un calculator lent (un cadru la 200 ms), cu pauza îngăduită lărgit�
 test('același ritm lent, fără pauza lărgită, nu declanșează (de aici nevoia ei)', () => {
   assert.equal(slowTriggers(0), 0);
 });
+
+test('reglajul spune care condiție a gestului lipsește', async () => {
+  const { diagnose } = await import('../../extension/src/core/gesture.js');
+  const frame = (hand) => ({ aspect: FACE.aspect, hands: [hand], face: makeFace(FACE) });
+  const good = diagnose(frame(handAt(FACE, 0, FOREHEAD))).hands[0];
+  assert.deepEqual(
+    [good.indexExtended, good.middleExtended, good.ringCurled, good.pinkyCurled, good.tipsTogether, good.inZone],
+    [true, true, true, true, true, true]);
+  const chin = diagnose(frame(handAt(FACE, 0, -1.6))).hands[0];
+  assert.equal(chin.inZone, false);
+  assert.equal(chin.tipsTogether, true);
+  assert.equal(diagnose({ aspect: FACE.aspect, hands: [], face: null }).face, false);
+});

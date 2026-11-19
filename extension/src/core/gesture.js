@@ -85,6 +85,40 @@ function inZone(zone, pt) {
   return u * u + v * v <= 1;
 }
 
+/**
+ * Pentru reglaj: spune, pentru fiecare mână, care condiție a gestului e îndeplinită și cu ce cifre.
+ * Rapoartele se compară cu pragurile din DEFAULTS.
+ */
+export function diagnose(frame, options = {}) {
+  const o = { ...DEFAULTS, ...options };
+  const zone = foreheadZone(frame.face, frame.aspect, o);
+  const round = (v) => Math.round(v * 100) / 100;
+  const hands = [];
+  for (const hand of Array.isArray(frame.hands) ? frame.hands : []) {
+    if (!Array.isArray(hand) || hand.length < HAND_POINTS) continue;
+    const p = (i) => toPx(hand[i], frame.aspect);
+    const wrist = p(WRIST);
+    const ratio = (tip, pip) => dist(wrist, p(tip)) / (dist(wrist, p(pip)) || 1e-9);
+    const index = ratio(INDEX_TIP, INDEX_PIP);
+    const middle = ratio(MIDDLE_TIP, MIDDLE_PIP);
+    const ring = ratio(RING_TIP, RING_PIP);
+    const pinky = ratio(PINKY_TIP, PINKY_PIP);
+    const tips = dist(p(INDEX_TIP), p(MIDDLE_TIP)) / (dist(wrist, p(MIDDLE_MCP)) || 1e-9);
+    const a = p(INDEX_TIP);
+    const b = p(MIDDLE_TIP);
+    hands.push({
+      indexExtended: index > o.extendedRatio,
+      middleExtended: middle > o.extendedRatio,
+      ringCurled: ring < o.curledRatio,
+      pinkyCurled: pinky < o.curledRatio,
+      tipsTogether: tips < o.tipsTogetherRatio,
+      inZone: zone ? inZone(zone, { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }) : false,
+      index: round(index), middle: round(middle), ring: round(ring), pinky: round(pinky), tips: round(tips),
+    });
+  }
+  return { face: !!zone, hands };
+}
+
 export function createGestureDetector(options = {}) {
   const o = { ...DEFAULTS, ...options };
   let armed;

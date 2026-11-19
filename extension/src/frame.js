@@ -8,7 +8,7 @@
 // Nimic de aici nu face cereri de rețea: biblioteca și modelele sunt în extensie.
 
 import { HandLandmarker, ImageSegmenter, FaceDetector } from '../vendor/tasks-vision/vision_bundle.mjs';
-import { createGestureDetector, foreheadZone } from './core/gesture.js';
+import { createGestureDetector, foreheadZone, diagnose } from './core/gesture.js';
 import { createEffectState } from './core/states.js';
 import { effectParams, EFFECT_MS } from './timeline.js';
 import { createRenderer } from './render.js';
@@ -63,6 +63,7 @@ let lastHands = [];
 let holdConsumed = false;
 let transitionStart = 0;
 let errorsInRow = 0;
+let lastDiag = null;
 
 const stats = { frames: 0, ms: 0, since: performance.now(), lastStatus: 0 };
 
@@ -390,7 +391,9 @@ function process(bitmap, wantOutput) {
 
   stats.frames++;
   stats.ms += performance.now() - now;
-  if (now - stats.lastStatus >= STATUS_EVERY_MS) writeStatus(now, tick.state, view, w, h);
+  // în modul de reglaj, starea spune și ce condiție a gestului lipsește
+  lastDiag = config.debug ? diagnose({ aspect, hands: lastHands, face }) : null;
+  if (now - stats.lastStatus >= (config.debug ? 300 : STATUS_EVERY_MS)) writeStatus(now, tick.state, view, w, h);
   return { mode: fx ? 'fx' : 'pass', hidden: tick.state !== 'present', fast: lastHands.length > 0, out };
 }
 
@@ -415,6 +418,7 @@ function writeStatus(now, state, view, w, h) {
     hands: lastHands.length,
     face: now - lastFaceAt <= FACE_HOLD_MS,
   };
+  if (lastDiag) status.diag = lastDiag;
   chrome.storage.local.set({ status }).catch(() => {});
 }
 
