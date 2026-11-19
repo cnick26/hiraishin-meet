@@ -181,3 +181,22 @@ test('cadru 4:3 declanșează', () => {
   const results = hold({ ...FACE, aspect: 4 / 3 }, 0, FOREHEAD, {}, 600);
   assert.equal(triggerTimes(results).length, 1);
 });
+
+function slowTriggers(graceMs) {
+  const detector = createGestureDetector();
+  let triggers = 0;
+  for (let t = 0; t <= 1000; t += 200) {
+    const frame = { t, aspect: FACE.aspect, hands: [handAt(FACE, 0, FOREHEAD)], face: makeFace(FACE) };
+    if (graceMs) frame.graceMs = graceMs;
+    if (detector.update(frame).triggered) triggers++;
+  }
+  return triggers;
+}
+
+test('pe un calculator lent (un cadru la 200 ms), cu pauza îngăduită lărgită de apelant, gestul tot declanșează', () => {
+  assert.equal(slowTriggers(500), 1);
+});
+
+test('același ritm lent, fără pauza lărgită, nu declanșează (de aici nevoia ei)', () => {
+  assert.equal(slowTriggers(0), 0);
+});

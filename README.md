@@ -2,23 +2,29 @@
 
 Extensie de Chrome pentru apelurile video din browser. Îți duci două degete la frunte, le ții o jumătate de secundă și dispari din imagine: un fulger galben, silueta ta se strânge într-o rază de lumină, iar ceilalți văd camera goală. Același gest te aduce înapoi.
 
-Merge pe Google Meet. Pe Zoom și Teams în browser există un comutator, oprit la instalare (vezi „Ce nu face”).
+E făcută pentru Google Meet. Pe Zoom și Teams în browser există un comutator, oprit la instalare. Ce a fost încercat și ce nu e în tabelul „Ce a fost probat și ce nu”: pe scurt, un apel real cu oameni încă nu.
 
 Imaginea camerei se prelucrează doar în browserul tău. Extensia nu face nicio cerere de rețea.
 
 ## Instalare
 
-Îți trebuie Google Chrome, versiunea 116 sau mai nouă. Nu îți trebuie Node sau altceva instalat.
+Îți trebuie Google Chrome la zi (a fost încercată pe versiunea 157; manifestul cere cel puțin 116, neîncercată pe versiuni vechi). Nu îți trebuie Node sau altceva instalat.
 
 1. Ia folderul extensiei, într-unul din două feluri:
    - din repo: folderul `extension/`, așa cum e;
-   - din arhivă: dezarhivează `dispari-din-cadru-0.1.0.zip`; iese un folder `dispari-din-cadru/`.
+   - din arhivă, dacă ai primit-o: dezarhivează `dispari-din-cadru-0.1.0.zip`; iese un folder `dispari-din-cadru/`. Arhiva nu e în repo; se face cu `npm run zip` (vezi „Pentru cine lucrează la cod”).
 2. În Chrome, deschide `chrome://extensions`.
 3. Pornește „Developer mode” (comutatorul din dreapta sus).
 4. Apasă „Load unpacked” și alege folderul de la pasul 1 (cel în care se află `manifest.json`).
 5. În listă apare „Dispari din cadru”. Dacă vrei iconița la îndemână, apasă piesa de puzzle din bara Chrome și fixeaz-o.
 
 Folderul trebuie să rămână pe disc cât folosești extensia: Chrome o încarcă de acolo la fiecare pornire. Dacă îl muți, repeți pașii 2-4.
+
+De știut:
+
+- La instalare, Chrome arată că extensia poate citi și schimba datele de pe `meet.google.com`, `zoom.us` și adresele Teams. E accesul de care are nevoie ca să stea între cameră și pagina de apel.
+- O extensie încărcată așa e „în mod dezvoltator”: Chrome poate afișa din când în când un avertisment despre asta.
+- Pe un calculator administrat de firmă, „Load unpacked” poate fi blocat. Atunci extensia nu se poate instala pe calea asta.
 
 După instalare, reîncarcă pagina de Meet dacă era deja deschisă.
 
@@ -39,9 +45,9 @@ Apasă pe iconița extensiei: fereastra ei arată cât din fundal e învățat. 
 
 ### 3. Fă gestul
 
-Vârful arătătorului și al mijlociului, lipite unul de altul, la frunte. Celelalte degete strânse. Ține așa o jumătate de secundă. Cât ții, la vârful degetelor se adună o lumină: e semnul că gestul a fost recunoscut.
+Vârful arătătorului și al mijlociului, lipite unul de altul, la frunte. Celelalte degete strânse. Ține așa o jumătate de secundă. Cât ții, la vârful degetelor se adună o lumină: e semnul că gestul a fost recunoscut. Lumina e desenată în imaginea camerei, deci o văd și ceilalți din apel.
 
-Gestul nu pornește dacă treci doar cu mâna prin fața feței, dacă ridici un singur deget, dacă ții degetele depărtate sau dacă duci mâna la bărbie.
+Gestul e gândit să nu pornească dacă treci doar cu mâna prin fața feței, dacă ridici un singur deget, dacă ții degetele depărtate sau dacă duci mâna la bărbie. Asta e testat pe puncte de mână generate, nu pe un om: dacă îți freci fruntea cu două degete lipite mai mult de o jumătate de secundă, pornește.
 
 ### 4. Revino
 
@@ -49,8 +55,16 @@ Fă același gest încă o dată. Lumina de la vârful degetelor apare și cât 
 
 Fără gest, se poate și așa:
 
-- de la tastatură: `Alt+Shift+D` (se schimbă în `chrome://extensions/shortcuts`);
+- de la tastatură: `Ctrl+Shift+9` (pe macOS `Command+Shift+9`); se schimbă în `chrome://extensions/shortcuts`. Apăsarea tastelor n-a fost încercată încă; comanda pe care o trimit, da;
 - din fereastra extensiei: butonul „Dispari” / „Revino”.
+
+Comenzile ajung doar la fila în care camera merge în acel moment.
+
+Dacă oprești camera cât ești ascuns, la repornire ești din nou în cadru.
+
+### Ca să știi sigur dacă ești ascuns
+
+Uită-te la propria imagine din apel: acolo vezi exact ce văd ceilalți. Fereastra extensiei spune și ea „Ești ascuns”, dar ea arată ce a hotărât extensia, nu ce a ajuns la ceilalți.
 
 ### Pornit și oprit
 
@@ -69,17 +83,19 @@ Pragurile (cât de lipite degetele, cât de mare zona frunții, cât se ține) s
 - **Nu ascunde sunetul.** Microfonul rămâne neatins: ceilalți te aud în continuare.
 - **Nu are sunet de efect.**
 - **Nu șterge umbra și reflexia ta.** Ce se vede din tine în afara siluetei (umbra pe perete, reflexia într-un geam) rămâne în imagine.
-- **Fundalul din spatele tău e o imagine ținută minte, nu una vie.** Dacă cineva trece prin spatele tău cât ești ascuns, apare doar în jurul locului în care stai, nu și în dreptul tău.
+- **Fundalul din spatele tău e o imagine ținută minte, nu una vie.** Cât ești ascuns, ceilalți văd fundalul învățat, împrospătat doar în zonele în care extensia nu vede niciun om. Cine trece prin spatele tău s-ar putea să nu apară deloc sau să apară pe bucăți. Neîncercat cu un om real.
+- **Dacă fundalul nu e învățat deloc** (de pildă stai foarte aproape și acoperi toată imaginea), cât ești ascuns se vede o culoare plină, nu camera goală.
+- **Consumă cât e pornită.** Cât merge camera, extensia caută mâna în imagine de vreo 9 ori pe secundă, chiar dacă nu faci gestul. Pe un laptop pe baterie se simte. Cât nu ai nevoie de ea, oprește-o din comutator.
 - **Nu merge în aplicațiile instalate** (Zoom sau Teams de desktop), doar în Chrome.
 - **Zoom și Teams în browser:** comutatorul e la „Mai multe”, oprit la instalare. Pe paginile lor fără cont, camera cerută de pagină trece prin extensie; într-un apel real nu a fost încercată.
 - **Efectele de fundal ale Meet** (estompare, fundal virtual): nu a fost încercată împreună cu ele. Extensia îi dă lui Meet o imagine de cameră obișnuită, deci Meet ar trebui să-și pună efectul peste ea; pentru prima încercare, ține-le oprite.
-- **Două camere pornite deodată în aceeași pagină** împart aceeași prelucrare, deci cât ești ascuns imaginea are cam jumătate din cadre.
+- **Două fluxuri de cameră pornite deodată în aceeași pagină** (de pildă o previzualizare și apelul) împart aceeași prelucrare, deci cât ești ascuns fiecare are cam jumătate din cadre. Dacă au mărimi diferite, fiecare își învață fundalul separat.
 
 ## Ce a fost probat și ce nu
 
 | Ce | Stare |
 |---|---|
-| Chrome 157 și Chromium 159 pe Linux, cu cameră falsă, pe o pagină de probă cu regulile de securitate ale Meet | probat automat (`npm run test:e2e`) |
+| Chrome 157 și Chromium 159 pe Linux, cu cameră falsă, pe o pagină de probă cu regulile de securitate ale Meet | probat automat (`npm run test:e2e`, 27 de verificări) |
 | `meet.google.com` fără cont: pagina aplicației Meet își cere singură camera, iar cererea trece prin extensie | probat automat |
 | Un apel Meet real, cu oameni | neprobat |
 | Gestul făcut de un om în fața camerei | neprobat; logica lui e testată pe puncte de mână generate, nu pe imagini reale |
@@ -96,17 +112,21 @@ Pe o placă video integrată de laptop (AMD Radeon 610M), la 1280×720: 30 de ca
 - `src/render.js` și `src/timeline.js` desenează efectul și țin fundalul gol.
 - `vendor/` și `models/` sunt biblioteca MediaPipe și modelele ei, puse în extensie ca să nu se descarce nimic.
 
-Orice eroare a extensiei lasă camera exact cum era.
+Ce se întâmplă când ceva nu merge:
+
+- **Cât ești în cadru**, orice eroare a extensiei lasă camera cum era: cadrele trec neatinse.
+- **Cât ești ascuns**, un cadru care nu s-a putut prelucra nu iese brut (te-ar arăta): se repetă ultima imagine desenată. Dacă prelucrarea nu-și revine în 3 secunde, extensia renunță și camera merge iar neatinsă, **cu tine în ea**. La fel dacă extensia e reîncărcată sau scoasă în timpul apelului. E o alegere: mai bine apari decât să rămâi cu imaginea înghețată într-un apel.
+- Dacă prelucrarea dă erori cadru după cadru pe placa video, extensia încearcă o dată pe procesor. Dacă nici așa nu merge, se oprește, iar fereastra ei spune asta.
 
 ## Confidențialitate
 
-- Extensia nu face cereri de rețea. Paginile ei au o regulă de securitate care le interzice (`connect-src 'self'` în `manifest.json`), iar proba automată verifică asta la fiecare rulare.
+- Extensia nu face cereri de rețea. Paginile ei, în care rulează MediaPipe, au o regulă de securitate care le interzice (`connect-src 'self'` în `manifest.json`), iar proba automată numără la fiecare rulare cererile pornite din ele (trebuie să fie zero). Cele două scripturi puse în pagina de apel (`hook.js`, `bridge.js`) nu conțin niciun apel de rețea; proba nu le poate deosebi de cererile paginii, deci pentru ele dovada e codul.
 - Biblioteca MediaPipe e fixată la versiunea 0.10.35. Versiunile de la 1.0.0 în sus trimit la Google statistici de utilizare; `scripts/vendor.mjs` refuză să le pună în extensie.
-- Singura permisiune cerută e `storage`, pentru setările tale. Extensia rulează doar pe `meet.google.com`, `*.zoom.us` și pe adresele Teams.
+- Permisiunile: `storage`, pentru setările tale, și accesul la `meet.google.com`, `*.zoom.us` și adresele Teams, ca să poată sta între cameră și pagină. Pe Zoom și Teams scriptul extensiei se încarcă, dar nu atinge camera cât comutatorul lor e oprit.
 
 ## Pentru cine lucrează la cod
 
-Îți trebuie Node 22 sau mai nou.
+Îți trebuie Node 22.2 sau mai nou.
 
 ```
 npm install                 # uneltele de test; extensia însăși nu are nevoie de ele

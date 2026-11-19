@@ -138,6 +138,18 @@ const HELPERS = `(() => {
       return sum / n;
     },
     stop() { if (P.stream) for (const t of P.stream.getTracks()) t.stop(); },
+    // clonează fluxul ca întreg, oprește originalul și arată clona
+    async swapToClone() {
+      const copy = P.stream.clone();
+      for (const t of P.stream.getTracks()) t.stop();
+      const info = await P.attach(copy);
+      return info;
+    },
+    removeExtensionFrame() {
+      const f = document.querySelector('iframe[data-ddc-iframe]');
+      if (f) f.remove();
+      return !!f;
+    },
     gpu() {
       try {
         const gl = document.createElement('canvas').getContext('webgl2');
@@ -457,14 +469,62 @@ async function main() {
     const s3 = await storageGet('status');
     check('analiza repornește pe fluxul nou', s3 && s3.t > s2.t && s3.width === again.videoWidth, s3 ? `${s3.width}×${s3.height}` : 'fără stare');
 
-    // 8. oprită din comutator: camera rămâne neatinsă
+    // 7b. fluxul clonat de pagină: clona rămâne vie după oprirea originalului, iar oprirea ei stinge camera
+    const cloned = await page.evaluate(() => window.__proba.swapToClone());
+    const clonedFps = await page.evaluate(() => window.__proba.fps(2500));
+    check('o clonă a fluxului rămâne vie după ce originalul e oprit', cloned.readyState === 'live' && clonedFps.fps >= 10,
+      `${clonedFps.fps.toFixed(1)} cadre/s pe clonă`);
     await page.evaluate(() => window.__proba.stop());
+    await sleep(2500);
+    const c1 = await storageGet('status');
+    await sleep(2500);
+    const c2 = await storageGet('status');
+    check('la oprirea clonei, camera e eliberată', c1 && c2 && c1.t === c2.t, 'starea nu se mai actualizează');
+
+    // 8. oprită din comutator: camera rămâne neatinsă, iar comenzile nu fac nimic
     await storageSet({ enabled: false });
     await sleep(300);
     const off = await page.evaluate(() => window.__proba.open({ video: true }));
     check('cu extensia oprită, pagina primește camera neatinsă', !off.isGenerator && off.kind === 'MediaStreamTrack', off.kind);
+    await storageSet({ cmd: { name: 'toggle', id: Date.now() } });
+    await sleep(300);
     await page.evaluate(() => window.__proba.stop());
     await storageSet({ enabled: true });
+
+    // 9. prelucrarea se rupe cât omul e ascuns: nu iese niciun cadru brut; după 3 s extensia renunță
+    await page.evaluate(() => window.__proba.open({ video: { width: { ideal: 1280 }, height: { ideal: 720 } } }));
+    let st = null;
+    for (let i = 0; i < 40; i++) {
+      st = await storageGet('status');
+      if (st && !st.error && Date.now() - st.t < 1500 && st.width === 1280) break;
+      await sleep(250);
+    }
+    check('comanda dată cât extensia era oprită nu a ascuns pe nimeni', st && st.state === 'present', st ? st.state : 'fără stare');
+    await storageSet({ cmd: { name: 'toggle', id: Date.now() } });
+    await sleep(1800);
+    st = await storageGet('status');
+    await page.evaluate(() => window.__proba.keep());
+    const removed = await page.evaluate(() => window.__proba.removeExtensionFrame());
+    await sleep(300);
+    const held = await page.evaluate(() => window.__proba.fps(1500));
+    const heldDiff = await page.evaluate(() => window.__proba.diff());
+    check('cu prelucrarea ruptă cât omul e ascuns, rămâne ultima imagine desenată', removed && st.state === 'absent' && heldDiff < 0.5 && held.fps < 8,
+      `stare ${st.state}; diferență față de imaginea ascunsă ${heldDiff.toFixed(2)} din 255; ${held.fps.toFixed(1)} cadre/s`);
+    await sleep(2500);
+    const freed = await page.evaluate(() => window.__proba.fps(2000));
+    check('după 3 secunde fără prelucrare, camera merge iar neatinsă', freed.fps >= 10, `${freed.fps.toFixed(1)} cadre/s`);
+    await page.evaluate(() => window.__proba.stop());
+    const fresh = await page.evaluate(() => window.__proba.open({ video: { width: { ideal: 1280 }, height: { ideal: 720 } } }));
+    let st2 = null;
+    const tNew = Date.now();
+    for (let i = 0; i < 60; i++) {
+      st2 = await storageGet('status');
+      if (st2 && !st2.error && st2.t > tNew) break;
+      await sleep(250);
+    }
+    check('la următoarea pornire a camerei, prelucrarea pornește din nou, cu omul în cadru',
+      fresh.isGenerator && st2 && st2.t > tNew && st2.state === 'present', st2 ? st2.state : 'fără stare');
+    await page.evaluate(() => window.__proba.stop());
     }
 
     await sleep(500);

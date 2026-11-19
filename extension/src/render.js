@@ -69,6 +69,7 @@ uniform float u_aspect;
 uniform float u_maxLod;
 uniform float u_time;
 uniform float u_seed;
+uniform vec3 u_fallback;    // culoarea medie a imaginii, pentru fundalul complet necunoscut
 uniform vec2 u_center;
 uniform vec4 u_bbox;        // x0, y0, x1, y1 ale persoanei
 uniform float u_plateMix;
@@ -108,7 +109,8 @@ vec3 plateFill(vec2 uv) {
     acc.a += w;
     if (acc.a > 0.995) break;
   }
-  if (acc.a < 0.01) return texture(u_frame, uv).rgb;
+  // nimic învățat nicăieri: o culoare plină, nu imaginea camerei (în care e omul)
+  if (acc.a < 0.01) return u_fallback;
   return acc.rgb / acc.a;
 }
 
@@ -305,6 +307,8 @@ export function createRenderer() {
 
   const frameTex = texture(gl.LINEAR);
   const maskTex = texture(gl.LINEAR);
+  // până vine prima mască, textura ei e un singur punct gol („nimeni în imagine”)
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 1, 1, 0, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array([0]));
   const plates = [texture(gl.LINEAR_MIPMAP_LINEAR), texture(gl.LINEAR_MIPMAP_LINEAR)];
   const fbos = [gl.createFramebuffer(), gl.createFramebuffer()];
   const probeFbo = gl.createFramebuffer();
@@ -444,7 +448,6 @@ export function createRenderer() {
     bind(1, maskTex);
     bind(2, plates[current]);
     const u = composeProg.u;
-    const usePlate = hasMask ? fx.plateMix : 0;
     gl.uniform1f(u.u_toCanvas, 1);
     gl.uniform1i(u.u_frame, 0);
     gl.uniform1i(u.u_mask, 1);
@@ -455,7 +458,9 @@ export function createRenderer() {
     gl.uniform1f(u.u_seed, seed);
     gl.uniform2f(u.u_center, fx.center.x, fx.center.y);
     gl.uniform4f(u.u_bbox, fx.bbox[0], fx.bbox[1], fx.bbox[2], fx.bbox[3]);
-    gl.uniform1f(u.u_plateMix, usePlate);
+    gl.uniform1f(u.u_plateMix, fx.plateMix);
+    const fb = fx.fallback || [0.5, 0.5, 0.5];
+    gl.uniform3f(u.u_fallback, fb[0], fb[1], fb[2]);
     gl.uniform1f(u.u_personOpacity, fx.personOpacity);
     gl.uniform1f(u.u_squeeze, fx.squeeze);
     gl.uniform1f(u.u_tint, fx.tint);
@@ -490,8 +495,19 @@ export function createRenderer() {
     return canvas.transferToImageBitmap();
   }
 
+  /** Eliberează tot ce ține pe placa video. După asta, obiectul nu mai e de folosit. */
+  function dispose() {
+    lost = true;
+    try {
+      const ext = gl.getExtension('WEBGL_lose_context');
+      if (ext) ext.loseContext();
+    } catch {}
+    canvas.width = 1;
+    canvas.height = 1;
+  }
+
   return {
-    setFrame, setMask, learnPlate, plateCoverage, resetPlate, compose,
+    setFrame, setMask, learnPlate, plateCoverage, resetPlate, compose, dispose,
     get lost() { return lost; },
     get software() { return software; },
     get width() { return width; },

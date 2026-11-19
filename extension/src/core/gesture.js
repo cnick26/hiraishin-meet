@@ -111,6 +111,8 @@ export function createGestureDetector(options = {}) {
 
   function update(frame) {
     const t = frame.t;
+    // apelantul poate lărgi pauza îngăduită când cadrele vin rar (calculator lent)
+    const grace = Math.max(o.graceMs, frame.graceMs || 0);
     const tip = poseOf(frame);
     if (tip) {
       if (!armed) {
@@ -122,7 +124,7 @@ export function createGestureDetector(options = {}) {
           return { pose: true, progress: 1, triggered: false, tip };
         }
       }
-      if (holdStart === null || t - lastValid > o.graceMs) holdStart = t;
+      if (holdStart === null || t - lastValid > grace) holdStart = t;
       lastValid = t;
       const elapsed = t - holdStart;
       if (elapsed >= o.holdMs) {
@@ -133,7 +135,7 @@ export function createGestureDetector(options = {}) {
       return { pose: true, progress: clamp01(elapsed / o.holdMs), triggered: false, tip };
     }
 
-    if (armed && holdStart !== null && t - lastValid > o.graceMs) holdStart = null;
+    if (armed && holdStart !== null && t - lastValid > grace) holdStart = null;
     const progress = armed && holdStart !== null ? clamp01((lastValid - holdStart) / o.holdMs) : 0;
     return { pose: false, progress, triggered: false, tip: null };
   }

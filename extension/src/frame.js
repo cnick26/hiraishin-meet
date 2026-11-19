@@ -7,7 +7,7 @@
 // fiecare cadru) și, dacă i s-a cerut, cu imaginea desenată.
 // Nimic de aici nu face cereri de rețea: biblioteca și modelele sunt în extensie.
 
-import { FilesetResolver, HandLandmarker, ImageSegmenter, FaceDetector } from '../vendor/tasks-vision/vision_bundle.mjs';
+import { HandLandmarker, ImageSegmenter, FaceDetector } from '../vendor/tasks-vision/vision_bundle.mjs';
 import { createGestureDetector, foreheadZone } from './core/gesture.js';
 import { createEffectState } from './core/states.js';
 import { effectParams, EFFECT_MS } from './timeline.js';
@@ -19,32 +19,45 @@ const FACE_HOLD_MS = 1000;      // cât mai e bună ultima față văzută (mân
 const FACE_EVERY = 3;           // fața se caută o dată la atâtea cadre analizate
 const SEG_EVERY_IDLE = 3;       // silueta, în repaus, la fel
 const STATUS_EVERY_MS = 1000;
+const STREAM_GAP_MS = 2000;     // o pauză mai lungă între cadre înseamnă că s-a oprit camera
+const MAX_VIEWS = 3;            // câte mărimi de imagine țin minte deodată
+const ERRORS_BEFORE_RECOVERY = 10;
 
 const parentWindow = window.parent;
 const parentOrigin = (location.ancestorOrigins && location.ancestorOrigins[0]) || '*';
 const url = (path) => chrome.runtime.getURL(path);
-const post = (msg, transfer) => parentWindow.postMessage({ tag: TAG, ...msg }, parentOrigin, transfer || []);
+
+function post(msg, transfer, target = parentWindow, origin = parentOrigin) {
+  try {
+    target.postMessage({ tag: TAG, ...msg }, origin, transfer || []);
+    return true;
+  } catch {
+    for (const item of transfer || []) { try { item.close(); } catch {} }
+    return false;
+  }
+}
 
 const config = { enabled: true, debug: false };
 const gesture = createGestureDetector();
 const effect = createEffectState({ outMs: EFFECT_MS.out, inMs: EFFECT_MS.in });
 
-let renderer = null;
-let hands = null;
-let segmenter = null;
-let faceDetector = null;
-let personIndex = 0;
+let tasks = null;          // { h, s, f }: mâna, silueta, fața
+let personIndex = -1;
 let delegateUsed = 'GPU';
+let recovering = false;
+let dead = false;
+let spareRenderer = null;  // făcut la pornire ca să aflu dacă există accelerare video
 
-let segCanvas = null;
-let segCtx = null;
-let maskNow = null;   // Uint8Array, masca din cadrul curent
-let maskHeld = null;  // maximul ultimelor măști: folosit la adunat fundalul, ca o detecție ratată să nu bage omul în el
-let maskW = 0;
-let maskH = 0;
+// Câte o „vedere” pentru fiecare mărime de imagine primită: pagina poate ține
+// deodată două fluxuri de mărimi diferite (o previzualizare și apelul), iar
+// fiecare are fundalul lui învățat.
+const views = new Map();
+let activeView = null;
 
 let frameCount = 0;
 let lastTs = 0;
+let lastFrameAt = 0;
+let sampleGap = 100;       // media timpului dintre două cadre analizate, în ms
 let lastFace = null;
 let lastFaceAt = -Infinity;
 let lastHands = [];
@@ -52,10 +65,14 @@ let holdConsumed = false;
 let transitionStart = 0;
 let errorsInRow = 0;
 
-const person = { cx: 0.5, cy: 0.5, x0: 0.3, y0: 0.15, x1: 0.7, y1: 1, area: 0, areaSlow: 0, seen: false, safeBox: null };
-const stats = { frames: 0, ms: 0, since: performance.now(), fps: 0, avgMs: 0, lastStatus: 0 };
+const stats = { frames: 0, ms: 0, since: performance.now(), lastStatus: 0 };
 
 // ---- pornirea ----
+
+function closeTasks(t) {
+  if (!t) return;
+  for (const task of [t.h, t.s, t.f]) { try { task && task.close(); } catch {} }
+}
 
 async function createTasks(delegate) {
   const fileset = {
@@ -63,26 +80,39 @@ async function createTasks(delegate) {
     wasmBinaryPath: url('vendor/tasks-vision/wasm/vision_wasm_internal.wasm'),
   };
   const base = (model) => ({ modelAssetPath: url(`models/${model}`), delegate });
-  const h = await HandLandmarker.createFromOptions(fileset, {
-    baseOptions: base('hand_landmarker.task'),
-    runningMode: 'VIDEO',
-    numHands: 2,
-    minHandDetectionConfidence: 0.5,
-    minHandPresenceConfidence: 0.5,
-    minTrackingConfidence: 0.5,
-  });
-  const s = await ImageSegmenter.createFromOptions(fileset, {
-    baseOptions: base('selfie_segmenter_landscape.tflite'),
-    runningMode: 'VIDEO',
-    outputCategoryMask: false,
-    outputConfidenceMasks: true,
-  });
-  const f = await FaceDetector.createFromOptions(fileset, {
-    baseOptions: base('blaze_face_short_range.tflite'),
-    runningMode: 'VIDEO',
-    minDetectionConfidence: 0.5,
-  });
-  return { h, s, f };
+  const made = { h: null, s: null, f: null };
+  try {
+    made.h = await HandLandmarker.createFromOptions(fileset, {
+      baseOptions: base('hand_landmarker.task'),
+      runningMode: 'VIDEO',
+      numHands: 2,
+      minHandDetectionConfidence: 0.5,
+      minHandPresenceConfidence: 0.5,
+      minTrackingConfidence: 0.5,
+    });
+    made.s = await ImageSegmenter.createFromOptions(fileset, {
+      baseOptions: base('selfie_segmenter_landscape.tflite'),
+      runningMode: 'VIDEO',
+      outputCategoryMask: false,
+      outputConfidenceMasks: true,
+    });
+    made.f = await FaceDetector.createFromOptions(fileset, {
+      baseOptions: base('blaze_face_short_range.tflite'),
+      runningMode: 'VIDEO',
+      minDetectionConfidence: 0.5,
+    });
+  } catch (err) {
+    closeTasks(made);
+    throw err;
+  }
+  return made;
+}
+
+function adoptTasks(made) {
+  tasks = made;
+  // modelul selfie dă o singură hartă (omul) sau două (fundal, om), după versiune
+  const labels = tasks.s.getLabels ? tasks.s.getLabels() : [];
+  personIndex = labels.findIndex((l) => /person|selfie|foreground|human/i.test(l));
 }
 
 async function init() {
@@ -90,43 +120,43 @@ async function init() {
   config.enabled = stored.enabled !== false;
   config.debug = stored.debug === true;
 
-  renderer = createRenderer();
+  spareRenderer = createRenderer();
   // pe un calculator fără accelerare video, modelele merg mai repede pe procesor
-  delegateUsed = renderer.software ? 'CPU' : 'GPU';
-  let tasks;
+  delegateUsed = spareRenderer.software ? 'CPU' : 'GPU';
   try {
-    tasks = await createTasks(delegateUsed);
+    adoptTasks(await createTasks(delegateUsed));
   } catch (err) {
     if (delegateUsed === 'CPU') throw err;
     delegateUsed = 'CPU';
-    tasks = await createTasks('CPU');
+    adoptTasks(await createTasks('CPU'));
   }
-  hands = tasks.h;
-  segmenter = tasks.s;
-  faceDetector = tasks.f;
-
-  // modelul selfie dă o singură hartă (omul) sau două (fundal, om), după versiune
-  const labels = segmenter.getLabels ? segmenter.getLabels() : [];
-  const named = labels.findIndex((l) => /person|selfie|foreground|human/i.test(l));
-  personIndex = named >= 0 ? named : -1;
 
   chrome.storage.onChanged.addListener(onStorageChanged);
   window.addEventListener('message', onMessage);
   post({ type: 'ready', enabled: config.enabled });
 }
 
+function resetEffect() {
+  effect.reset();
+  gesture.reset();
+  holdConsumed = false;
+}
+
 function onStorageChanged(changes, area) {
   if (area !== 'local') return;
   if (changes.enabled) {
     config.enabled = changes.enabled.newValue !== false;
-    if (!config.enabled) { effect.reset(); gesture.reset(); }
+    if (!config.enabled) resetEffect();
     post({ type: 'config', enabled: config.enabled });
   }
   if (changes.debug) config.debug = changes.debug.newValue === true;
   if (changes.cmd && changes.cmd.newValue) {
+    // comenzile sunt pentru fila în care merge camera acum, nu pentru una rămasă deschisă
+    const live = performance.now() - lastFrameAt < STREAM_GAP_MS;
+    if (!config.enabled || !live) return;
     const name = changes.cmd.newValue.name;
     if (name === 'toggle') trigger(performance.now());
-    else if (name === 'relearn' && renderer) renderer.resetPlate();
+    else if (name === 'relearn') for (const view of views.values()) view.renderer.resetPlate();
   }
 }
 
@@ -134,43 +164,81 @@ function trigger(now) {
   if (effect.trigger(now)) transitionStart = now;
 }
 
-// ---- un cadru ----
+// ---- vederile ----
 
-function ensureSegCanvas(w, h) {
-  const sh = Math.max(16, Math.round((SEG_WIDTH * h) / w));
-  if (segCanvas && segCanvas.width === SEG_WIDTH && segCanvas.height === sh) return;
-  segCanvas = new OffscreenCanvas(SEG_WIDTH, sh);
-  segCtx = segCanvas.getContext('2d', { alpha: false, willReadFrequently: true });
-  maskW = SEG_WIDTH;
-  maskH = sh;
-  maskNow = new Uint8Array(maskW * maskH);
-  maskHeld = new Uint8Array(maskW * maskH);
-  light.prev = null;
-  light.pending = [1, 1, 1];
+function disposeView(key) {
+  const view = views.get(key);
+  if (!view) return;
+  views.delete(key);
+  if (activeView === view) activeView = null;
+  view.renderer.dispose();
 }
+
+function getView(w, h) {
+  const key = `${w}x${h}`;
+  let view = views.get(key);
+  if (view && view.renderer.lost) {
+    disposeView(key);
+    view = null;
+  }
+  if (!view) {
+    if (views.size >= MAX_VIEWS) {
+      let oldest = null;
+      for (const [k, v] of views) if (!oldest || v.usedAt < oldest[1].usedAt) oldest = [k, v];
+      disposeView(oldest[0]);
+    }
+    const maskW = SEG_WIDTH;
+    const maskH = Math.max(16, Math.round((SEG_WIDTH * h) / w));
+    const segCanvas = new OffscreenCanvas(maskW, maskH);
+    view = {
+      renderer: spareRenderer || createRenderer(),
+      segCanvas,
+      segCtx: segCanvas.getContext('2d', { alpha: false, willReadFrequently: true }),
+      maskW,
+      maskH,
+      maskNow: new Uint8Array(maskW * maskH),
+      // maximul ultimelor măști: folosit la adunat fundalul, ca o detecție ratată să nu bage omul în el
+      maskHeld: new Uint8Array(maskW * maskH),
+      person: { cx: 0.5, cy: 0.5, x0: 0.3, y0: 0.15, x1: 0.7, y1: 1, area: 0, areaSlow: 0, seen: false, safeBox: null },
+      light: { prev: null, pending: [1, 1, 1], mean: [0.5, 0.5, 0.5] },
+      frames: 0,
+      usedAt: 0,
+    };
+    spareRenderer = null;
+    views.set(key, view);
+  }
+  view.usedAt = performance.now();
+  return view;
+}
+
+// ---- un cadru ----
 
 // Lumina camerei se schimbă în timp (expunere automată, soare, un bec aprins). Fundalul
 // ascuns după om nu se vede, deci nu se poate reînvăța; îl țin în pas cu restul imaginii:
 // măsor cu cât s-a schimbat media zonei vizibile de la un cadru la altul și aplic aceeași
 // schimbare zonei ascunse. Corecția se adună și se aplică în trepte de 2%, fiindcă
 // fundalul e ținut pe 8 biți și o schimbare mai mică s-ar pierde la rotunjire.
-const light = { prev: null, pending: [1, 1, 1] };
-
-function lightGain() {
-  const px = segCtx.getImageData(0, 0, maskW, maskH).data;
+function lightGain(view) {
+  const { maskW, maskH, maskHeld, light } = view;
+  const px = view.segCtx.getImageData(0, 0, maskW, maskH).data;
   const n = maskW * maskH;
   const cur = new Uint8Array(n * 3);
   let r0 = 0, g0 = 0, b0 = 0, r1 = 0, g1 = 0, b1 = 0, count = 0;
+  let ra = 0, ga = 0, ba = 0;
   const prev = light.prev;
   for (let i = 0, j = 0, k = 0; i < n; i++, j += 4, k += 3) {
-    cur[k] = px[j]; cur[k + 1] = px[j + 1]; cur[k + 2] = px[j + 2];
+    const r = px[j], g = px[j + 1], b = px[j + 2];
+    cur[k] = r; cur[k + 1] = g; cur[k + 2] = b;
+    ra += r; ga += g; ba += b;
     if (prev && maskHeld[i] < 16) {
       r0 += prev[k]; g0 += prev[k + 1]; b0 += prev[k + 2];
-      r1 += cur[k]; g1 += cur[k + 1]; b1 += cur[k + 2];
+      r1 += r; g1 += g; b1 += b;
       count++;
     }
   }
   light.prev = cur;
+  // culoarea medie a imaginii: cu ea se umple fundalul cât nu e deloc învățat
+  light.mean = [ra / n / 255, ga / n / 255, ba / n / 255];
   if (count < n * 0.2 || r0 < 1 || g0 < 1 || b0 < 1) return null;
   const clamp = (v) => (v < 0.5 ? 0.5 : v > 2 ? 2 : v);
   const p = light.pending;
@@ -180,16 +248,15 @@ function lightGain() {
   return p;
 }
 
-function segment(bitmap, ts) {
-  ensureSegCanvas(bitmap.width, bitmap.height);
-  segCtx.drawImage(bitmap, 0, 0, maskW, maskH);
+function segment(view, bitmap, ts) {
+  const { maskW, maskH, maskNow, maskHeld, person } = view;
+  view.segCtx.drawImage(bitmap, 0, 0, maskW, maskH);
   let ok = false;
-  segmenter.segmentForVideo(segCanvas, ts, (result) => {
+  tasks.s.segmentForVideo(view.segCanvas, ts, (result) => {
     const masks = result.confidenceMasks;
     if (!masks || masks.length === 0) return;
     const index = personIndex >= 0 && personIndex < masks.length ? personIndex : masks.length - 1;
-    const mask = masks[index];
-    const data = mask.getAsFloat32Array();
+    const data = masks[index].getAsFloat32Array();
     if (data.length !== maskNow.length) return;
     let sx = 0, sy = 0, n = 0;
     let x0 = maskW, y0 = maskH, x1 = -1, y1 = -1;
@@ -243,23 +310,30 @@ function pickFace(result) {
 
 function process(bitmap, wantOutput) {
   const now = performance.now();
-  // MediaPipe cere timpi strict crescători
-  const ts = now > lastTs ? now : lastTs + 1;
+  const gap = now - lastFrameAt;
+  // camera a fost oprită și repornită: omul reapare, ca să nu rămână ascuns fără să știe
+  if (gap > STREAM_GAP_MS) resetEffect();
+  else sampleGap += (gap - sampleGap) * 0.2;
+  lastFrameAt = now;
+  // MediaPipe cere timpi strict crescători, în milisecunde întregi
+  const ts = Math.max(Math.round(now), lastTs + 1);
   lastTs = ts;
   frameCount++;
 
-  const active = effect.state !== 'present';
   const w = bitmap.width;
   const h = bitmap.height;
   const aspect = w / h;
+  const view = getView(w, h);
+  const { renderer, person } = view;
+  activeView = view;
+  view.frames++;
+  const active = effect.state !== 'present';
 
   renderer.setFrame(bitmap);
 
   // silueta și fundalul gol
-  const doSeg = wantOutput || active || frameCount % SEG_EVERY_IDLE === 0 || !person.seen;
-  let segmented = false;
-  if (doSeg && segment(bitmap, ts)) {
-    segmented = true;
+  const doSeg = wantOutput || active || view.frames % SEG_EVERY_IDLE === 0 || !person.seen;
+  if (doSeg && segment(view, bitmap, ts)) {
     // o cădere bruscă a siluetei cât omul e ascuns e, cel mai probabil, o detecție ratată:
     // atunci, în locul unde stătea el nu adun fundal, ca să nu apară în imagine
     const suspect = active && person.area < 0.5 * person.areaSlow;
@@ -267,21 +341,25 @@ function process(bitmap, wantOutput) {
     if (!suspect && person.area > 0.01) {
       person.safeBox = [person.x0 - 0.08, person.y0 - 0.08, person.x1 + 0.08, person.y1 + 0.08];
     }
-    renderer.setMask(maskHeld, maskW, maskH);
-    renderer.learnPlate(wantOutput ? 0.15 : 0.3, suspect ? person.safeBox : null, lightGain());
-    renderer.setMask(maskNow, maskW, maskH);
+    const gain = lightGain(view);
+    renderer.setMask(view.maskHeld, view.maskW, view.maskH);
+    renderer.learnPlate(wantOutput ? 0.15 : 0.3, suspect ? person.safeBox : null, gain);
+    renderer.setMask(view.maskNow, view.maskW, view.maskH);
   }
 
   // mâna și fața
-  const handResult = hands.detectForVideo(bitmap, ts);
+  const handResult = tasks.h.detectForVideo(bitmap, ts);
   lastHands = handResult.landmarks || [];
   if (frameCount % FACE_EVERY === 0 || lastHands.length > 0 || !lastFace) {
-    const face = pickFace(faceDetector.detectForVideo(bitmap, ts));
-    if (face) { lastFace = face; lastFaceAt = now; }
+    const found = pickFace(tasks.f.detectForVideo(bitmap, ts));
+    if (found) { lastFace = found; lastFaceAt = now; }
   }
   const face = now - lastFaceAt <= FACE_HOLD_MS ? lastFace : null;
 
-  const g = gesture.update({ t: now, aspect, hands: lastHands, face });
+  // pe un calculator lent cadrele analizate vin mai rar: pauza îngăduită crește cu ele,
+  // altfel ținerea gestului nu s-ar aduna niciodată
+  const graceMs = Math.min(700, 2.5 * sampleGap);
+  const g = gesture.update({ t: now, aspect, hands: lastHands, face, graceMs });
   if (!g.pose) holdConsumed = false;
   if (g.triggered) { holdConsumed = true; trigger(now); }
 
@@ -298,23 +376,23 @@ function process(bitmap, wantOutput) {
     params.charge = charge;
     params.tip = g.tip;
     params.time = now / 1000;
+    params.fallback = view.light.mean;
     params.debug = config.debug
       ? { points: lastHands.flat(), zone: face ? foreheadZone(face, aspect) : null }
       : null;
     out = renderer.compose(params);
   }
 
-  const spent = performance.now() - now;
   stats.frames++;
-  stats.ms += spent;
-  if (now - stats.lastStatus >= STATUS_EVERY_MS) writeStatus(now, tick.state, w, h, segmented);
+  stats.ms += performance.now() - now;
+  if (now - stats.lastStatus >= STATUS_EVERY_MS) writeStatus(now, tick.state, view, w, h);
   return { mode: fx ? 'fx' : 'pass', fast: lastHands.length > 0, out };
 }
 
-function writeStatus(now, state, w, h) {
+function writeStatus(now, state, view, w, h) {
   const elapsed = (now - stats.since) / 1000;
-  stats.fps = elapsed > 0 ? stats.frames / elapsed : 0;
-  stats.avgMs = stats.frames ? stats.ms / stats.frames : 0;
+  const fps = elapsed > 0 ? stats.frames / elapsed : 0;
+  const avgMs = stats.frames ? stats.ms / stats.frames : 0;
   stats.frames = 0;
   stats.ms = 0;
   stats.since = now;
@@ -322,46 +400,75 @@ function writeStatus(now, state, w, h) {
   const status = {
     t: Date.now(),
     state,
-    coverage: Math.round(renderer.plateCoverage() * 100),
-    fps: Math.round(stats.fps * 10) / 10,
-    ms: Math.round(stats.avgMs * 10) / 10,
+    coverage: Math.round(view.renderer.plateCoverage() * 100),
+    fps: Math.round(fps * 10) / 10,
+    ms: Math.round(avgMs * 10) / 10,
     width: w,
     height: h,
     delegate: delegateUsed,
-    person: person.area > 0.01,
+    person: view.person.area > 0.01,
     hands: lastHands.length,
     face: now - lastFaceAt <= FACE_HOLD_MS,
   };
   chrome.storage.local.set({ status }).catch(() => {});
 }
 
+// ---- când prelucrarea se rupe ----
+
+function giveUp(reason) {
+  dead = true;
+  resetEffect();
+  chrome.storage.local.set({ status: { t: Date.now(), error: String(reason).slice(0, 200) } }).catch(() => {});
+  post({ type: 'failed' });
+}
+
+// Erori la rând, cadru după cadru: de obicei driverul plăcii video. Încerc o dată pe procesor.
+async function recover(lastError) {
+  if (recovering || dead) return;
+  if (delegateUsed === 'CPU') { giveUp(lastError); return; }
+  recovering = true;
+  try {
+    const made = await createTasks('CPU');
+    closeTasks(tasks);
+    adoptTasks(made);
+    delegateUsed = 'CPU';
+    errorsInRow = 0;
+  } catch (err) {
+    giveUp(err);
+  } finally {
+    recovering = false;
+  }
+}
+
 function onMessage(event) {
   const data = event.data;
-  if (event.source !== parentWindow || !data || data.tag !== TAG || data.type !== 'frame') return;
+  if (event.source !== parentWindow || !data || data.tag !== TAG) return;
+  if (data.type === 'reset') { resetEffect(); return; }
+  if (data.type !== 'frame') return;
   const bitmap = data.bitmap;
-  let result = { mode: 'pass', out: null };
+  // dacă acest cadru nu poate fi prelucrat cât omul e ascuns, modul rămâne „fx”:
+  // hook.js repetă atunci ultima imagine desenată în loc să arate cadrul brut
+  const hidden = config.enabled && !dead && effect.state !== 'present';
+  let result = { mode: hidden ? 'fx' : 'pass', fast: false, out: null };
+  let lastError = null;
   try {
-    if (config.enabled && bitmap && !renderer.lost) {
+    if (config.enabled && bitmap && tasks && !recovering && !dead) {
       result = process(bitmap, data.wantOutput === true);
       errorsInRow = 0;
     }
   } catch (err) {
+    lastError = err;
     errorsInRow++;
     if (errorsInRow === 1) console.warn('[Dispari din cadru] cadru sărit:', err);
   } finally {
     try { bitmap && bitmap.close(); } catch {}
   }
-  if (renderer.lost || errorsInRow >= 10) {
-    event.source.postMessage({ tag: TAG, type: 'failed' }, event.origin);
-    return;
-  }
-  event.source.postMessage(
-    { tag: TAG, type: 'result', id: data.id, mode: result.mode, fast: result.fast === true, bitmap: result.out },
-    event.origin,
-    result.out ? [result.out] : []);
+  post({ type: 'result', id: data.id, mode: result.mode, fast: result.fast === true, bitmap: result.out },
+    result.out ? [result.out] : [], event.source, event.origin);
+  if (errorsInRow >= ERRORS_BEFORE_RECOVERY) recover(lastError);
 }
 
 init().catch((err) => {
   console.warn('[Dispari din cadru] nu a pornit:', err);
-  post({ type: 'failed' });
+  giveUp(err);
 });

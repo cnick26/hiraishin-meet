@@ -30,7 +30,7 @@ async function load() {
 }
 
 function render(status, enabled) {
-  const fresh = status && Date.now() - status.t < FRESH_MS;
+  const fresh = status && !status.error && Date.now() - status.t < FRESH_MS;
   const line = $('status-line');
   const bar = $('plate-bar');
   const text = $('plate-text');
@@ -41,6 +41,13 @@ function render(status, enabled) {
     line.textContent = 'Oprită. Camera merge neatinsă.';
     bar.hidden = true;
     text.hidden = true;
+    return;
+  }
+  if (status && status.error && Date.now() - status.t < 10 * 60 * 1000) {
+    line.textContent = 'Prelucrarea imaginii nu merge pe calculatorul ăsta. Camera merge neatinsă.';
+    bar.hidden = true;
+    text.hidden = false;
+    text.textContent = `Ce a spus browserul: ${status.error}`;
     return;
   }
   if (!fresh) {
