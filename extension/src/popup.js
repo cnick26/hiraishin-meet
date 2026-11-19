@@ -67,10 +67,9 @@ function render(status, enabled) {
     status.face ? 'fața da' : 'fața nu',
     status.hands ? `mâini: ${status.hands}` : 'nicio mână',
   ].join(', ');
-  const advice = status.coverage < 85
-    ? ' Ieși două secunde din cadru ca să-l învăț pe tot.'
-    : '';
-  text.textContent = `Fundal învățat: ${status.coverage}%.${advice} Acum: ${seen}. ${status.fps} analize/s, ${status.width}×${status.height}.`;
+  const advice = status.locked ? '' : ' Ieși două secunde din cadru ca să-l salvez curat.';
+  const plate = status.locked ? 'Fundal salvat cu cadrul gol.' : `Fundal adunat pe lângă tine: ${status.coverage}%.`;
+  text.textContent = `${plate}${advice} Acum: ${seen}. ${status.fps} analize/s, ${status.width}×${status.height}.`;
   $('diag').hidden = !status.diag;
   if (status.diag) $('diag').textContent = describe(status.diag);
 }

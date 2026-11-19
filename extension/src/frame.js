@@ -19,6 +19,7 @@ const FACE_HOLD_MS = 1000;      // cât mai e bună ultima față văzută (mân
 const FACE_EVERY = 3;           // fața se caută o dată la atâtea cadre analizate
 const SEG_EVERY_IDLE = 3;       // silueta, în repaus, la fel
 const STATUS_EVERY_MS = 1000;
+const EMPTY_HOLD_MS = 1000;     // cât trebuie să stea cadrul gol ca să fie salvat ca fundal
 const LIVE_MS = 2000;           // fila are camera pornită dacă a venit un cadru în ultimele 2 secunde
 const MAX_VIEWS = 3;            // câte mărimi de imagine țin minte deodată
 const ERRORS_BEFORE_RECOVERY = 10;
@@ -156,7 +157,14 @@ function onStorageChanged(changes, area) {
     if (!config.enabled || !live) return;
     const name = changes.cmd.newValue.name;
     if (name === 'toggle') trigger(performance.now(), true);
-    else if (name === 'relearn') for (const view of views.values()) view.renderer.resetPlate();
+    else if (name === 'relearn') {
+      for (const view of views.values()) {
+        view.renderer.resetPlate();
+        view.locked = false;
+        view.emptySince = 0;
+        view.emptyTaken = false;
+      }
+    }
   }
 }
 
@@ -211,6 +219,10 @@ function getView(w, h) {
       light: { prev: null, pending: [1, 1, 1], mean: [0.5, 0.5, 0.5] },
       frames: 0,
       usedAt: 0,
+      // fundalul salvat: după o secundă de cadru gol se ia o fotografie întreagă și nu se mai atinge
+      locked: false,
+      emptySince: 0,
+      emptyTaken: false,
     };
     views.set(key, view);
   }
@@ -346,9 +358,26 @@ function process(bitmap, wantOutput) {
     if (!suspect && person.area > 0.01) {
       person.safeBox = [person.x0 - 0.08, person.y0 - 0.08, person.x1 + 0.08, person.y1 + 0.08];
     }
-    const gain = lightGain(view);
+    lightGain(view); // ține la zi culoarea medie a imaginii, pentru fundalul complet necunoscut
+    // cadru gol: nici siluetă, nici mână, nici față. Ținut o secundă, se fotografiază ca fundal
+    // și rămâne așa: cât stă omul în față, niciun pixel din el nu se mai rescrie.
+    const empty = person.area < 0.003 && lastHands.length === 0 && now - lastFaceAt > FACE_HOLD_MS;
+    if (!empty) {
+      view.emptySince = 0;
+      view.emptyTaken = false;
+    } else if (!view.emptySince) {
+      view.emptySince = now;
+    }
     renderer.setMask(view.maskHeld, view.maskW, view.maskH);
-    renderer.learnPlate(wantOutput ? 0.15 : 0.3, suspect ? person.safeBox : null, gain);
+    if (empty && !view.emptyTaken && now - view.emptySince >= EMPTY_HOLD_MS) {
+      renderer.learnPlate(1);
+      view.locked = true;
+      view.emptyTaken = true;
+    } else if (!view.locked) {
+      // cât n-a ieșit niciodată din cadru, fundalul se adună din ce se vede pe lângă el.
+      // Fără corecție de lumină pe zona ascunsă: adunată în timp, pe 8 biți, o strica.
+      renderer.learnPlate(wantOutput ? 0.15 : 0.3, suspect ? person.safeBox : null);
+    }
     renderer.setMask(view.maskNow, view.maskW, view.maskH);
   }
 
@@ -409,6 +438,7 @@ function writeStatus(now, state, view, w, h) {
     t: Date.now(),
     state,
     coverage: Math.round(view.renderer.plateCoverage() * 100),
+    locked: view.locked,
     fps: Math.round(fps * 10) / 10,
     ms: Math.round(avgMs * 10) / 10,
     width: w,
