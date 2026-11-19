@@ -1,0 +1,183 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createGestureDetector } from '../../extension/src/core/gesture.js';
+import { makeHand, makeFace, facePoint, simulate, triggerTimes } from './fixtures.mjs';
+
+const FACE = { x: 0.5, y: 0.55, eyeDist: 0.1, tilt: 0, aspect: 16 / 9 };
+
+// Mâna cu vârfurile în punctul (along, up) față de ochi, mărime proporțională cu fața.
+function handAt(face, along, up, opts = {}) {
+  const p = facePoint(face, along, up);
+  return makeHand({
+    x: p.x,
+    y: p.y,
+    size: 1.6 * face.eyeDist,
+    rotation: face.tilt,
+    aspect: face.aspect,
+    ...opts,
+  });
+}
+
+const FOREHEAD = 0.9;
+
+// Scenariu simplu: mâna (sau nimic) pe față, timp de durationMs.
+function hold(face, along, up, handOpts, durationMs, extra = {}) {
+  const detector = createGestureDetector();
+  return simulate(
+    detector,
+    () => ({ hands: [handAt(face, along, up, handOpts)], face: makeFace(face) }),
+    { durationMs, aspect: face.aspect, ...extra },
+  );
+}
+
+test('două degete lipite la frunte, ținute 600 ms la 30 cadre/s, dau exact un triggered', () => {
+  const results = hold(FACE, 0, FOREHEAD, {}, 600);
+  assert.equal(triggerTimes(results).length, 1);
+  const fired = results.find((r) => r.triggered);
+  assert.equal(fired.progress, 1);
+  assert.ok(fired.t >= 500, `declanșat prea devreme: ${fired.t}`);
+});
+
+test('gestul ținut doar 300 ms nu declanșează', () => {
+  const results = hold(FACE, 0, FOREHEAD, {}, 300);
+  assert.ok(results.some((r) => r.pose), 'gestul ar trebui recunoscut în cadre');
+  assert.equal(triggerTimes(results).length, 0);
+});
+
+test('mâna trecută prin fața feței în ~400 ms, mișcându-se continuu, nu declanșează', () => {
+  const detector = createGestureDetector();
+  const results = simulate(
+    detector,
+    (ms) => ({
+      hands: [handAt(FACE, -1.6 + (3.2 * ms) / 400, FOREHEAD)],
+      face: makeFace(FACE),
+    }),
+    { durationMs: 400 },
+  );
+  assert.ok(results.some((r) => r.pose), 'mâna ar trebui să intre în zona frunții');
+  assert.equal(triggerTimes(results).length, 0);
+});
+
+test('gestul lângă față, la nivelul urechii, ținut 1 s, nu declanșează', () => {
+  const results = hold(FACE, 1.8, 0, {}, 1000);
+  assert.equal(results.filter((r) => r.pose).length, 0);
+  assert.equal(triggerTimes(results).length, 0);
+});
+
+test('un singur deget (arătătorul) la frunte, 1 s, nu declanșează', () => {
+  const results = hold(FACE, 0, FOREHEAD, { fingers: { middle: false } }, 1000);
+  assert.equal(triggerTimes(results).length, 0);
+});
+
+test('două degete depărtate (V) la frunte, 1 s, nu declanșează', () => {
+  const results = hold(FACE, 0, FOREHEAD, { tipGap: 0.8 }, 1000);
+  assert.equal(triggerTimes(results).length, 0);
+});
+
+test('gestul pe bărbie, sub gură, ținut 1 s, nu declanșează', () => {
+  const results = hold(FACE, 0, -1.7, {}, 1000);
+  assert.equal(triggerTimes(results).length, 0);
+});
+
+test('pumnul la frunte, 1 s, nu declanșează', () => {
+  const results = hold(FACE, 0, FOREHEAD, { fingers: { index: false, middle: false } }, 1000);
+  assert.equal(triggerTimes(results).length, 0);
+});
+
+test('palma deschisă la frunte, 1 s, nu declanșează', () => {
+  const results = hold(
+    FACE,
+    0,
+    FOREHEAD,
+    { fingers: { thumb: true, ring: true, pinky: true } },
+    1000,
+  );
+  assert.equal(triggerTimes(results).length, 0);
+});
+
+test('fără față detectată, gestul în locul frunții nu declanșează', () => {
+  const detector = createGestureDetector();
+  const results = simulate(
+    detector,
+    () => ({ hands: [handAt(FACE, 0, FOREHEAD)], face: null }),
+    { durationMs: 1000 },
+  );
+  assert.equal(results.filter((r) => r.pose).length, 0);
+  assert.equal(triggerTimes(results).length, 0);
+});
+
+// Mâna lipsește între pauseFrom și pauseTo (ms).
+function holdWithPause(pauseFrom, pauseTo, durationMs) {
+  const detector = createGestureDetector();
+  return simulate(
+    detector,
+    (ms) => ({
+      hands: ms >= pauseFrom && ms < pauseTo ? [] : [handAt(FACE, 0, FOREHEAD)],
+      face: makeFace(FACE),
+    }),
+    { durationMs },
+  );
+}
+
+test('o pauză de detecție de 100 ms la mijlocul ținerii tot declanșează', () => {
+  const results = holdWithPause(300, 400, 1000);
+  assert.equal(results.filter((r) => !r.pose).length, 3, 'pauza ar trebui să aibă 3 cadre');
+  const times = triggerTimes(results);
+  assert.equal(times.length, 1);
+  assert.ok(times[0] < 800, `ar fi trebuit să declanșeze devreme, a declanșat la ${times[0]}`);
+});
+
+test('o pauză de detecție de 400 ms resetează ținerea, care începe din nou', () => {
+  const results = holdWithPause(300, 700, 1500);
+  const times = triggerTimes(results);
+  assert.equal(times.length, 1);
+  // Ținerea reîncepe la ~700 ms, deci declanșarea nu poate veni înainte de ~1200 ms.
+  assert.ok(times[0] >= 1200, `declanșat prea devreme: ${times[0]}`);
+});
+
+test('ținut continuu 3 s, dă un singur triggered', () => {
+  const results = hold(FACE, 0, FOREHEAD, {}, 3000);
+  assert.equal(triggerTimes(results).length, 1);
+});
+
+test('eliberat 400 ms și ținut iar 600 ms, dă al doilea triggered', () => {
+  const detector = createGestureDetector();
+  const results = simulate(
+    detector,
+    (ms) => ({
+      hands: ms >= 1000 && ms < 1400 ? [] : [handAt(FACE, 0, FOREHEAD)],
+      face: makeFace(FACE),
+    }),
+    { durationMs: 2000 },
+  );
+  const times = triggerTimes(results);
+  assert.equal(times.length, 2);
+  assert.ok(times[1] >= 1400 + 500, `al doilea declanșat prea devreme: ${times[1]}`);
+});
+
+test('cap înclinat 20° (în ambele sensuri) declanșează', () => {
+  for (const tilt of [20, -20]) {
+    const results = hold({ ...FACE, tilt }, 0, FOREHEAD, {}, 600);
+    assert.equal(triggerTimes(results).length, 1, `tilt ${tilt}`);
+  }
+});
+
+test('mâna stângă, oglindită, declanșează', () => {
+  const results = hold(FACE, 0, FOREHEAD, { mirror: true, fingers: { thumb: true } }, 600);
+  assert.equal(triggerTimes(results).length, 1);
+});
+
+test('față mică, departe de cameră, declanșează', () => {
+  const results = hold({ ...FACE, eyeDist: 0.03 }, 0, FOREHEAD, {}, 600);
+  assert.equal(triggerTimes(results).length, 1);
+});
+
+test('cadru 16:9 declanșează', () => {
+  const results = hold({ ...FACE, aspect: 16 / 9 }, 0, FOREHEAD, {}, 600);
+  assert.equal(triggerTimes(results).length, 1);
+});
+
+test('cadru 4:3 declanșează', () => {
+  const results = hold({ ...FACE, aspect: 4 / 3 }, 0, FOREHEAD, {}, 600);
+  assert.equal(triggerTimes(results).length, 1);
+});
