@@ -1,49 +1,57 @@
 <!doctype html>
-<html lang="ro">
+<html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Dispari din cadru</title>
+  <title>Hiraishin Meet</title>
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
   <header>
-    <img src="icons/icon-48.png" alt="" width="28" height="28">
-    <h1>Dispari din cadru</h1>
-    <label class="switch" title="Pornit / oprit">
+    <img src="icons/icon-48.png" alt="" width="28" height="28" class="logo">
+    <div class="brand">
+      <h1>Hiraishin Meet</h1>
+      <span class="subtitle">Local webcam vanish</span>
+    </div>
+    <label class="switch" title="Enable / disable">
       <input type="checkbox" id="enabled">
       <span></span>
     </label>
   </header>
 
-  <section id="status" aria-live="polite">
-    <p id="status-line">Se citește starea…</p>
+  <section id="status" class="card" data-tone="idle" aria-live="polite">
+    <div class="status-head">
+      <span class="dot" aria-hidden="true"></span>
+      <p id="status-line">Checking status...</p>
+    </div>
     <p class="small" id="plate-text" hidden></p>
-    <p class="small" id="diag" hidden></p>
+    <p class="meta" id="meta-line" hidden></p>
+    <p class="diag" id="diag" hidden></p>
   </section>
 
   <section class="actions">
-    <button id="toggle" type="button">Dispari / revino</button>
-    <button id="relearn" type="button" class="secondary">Refă imaginea camerei goale</button>
+    <button id="toggle" type="button">Vanish</button>
+    <button id="relearn" type="button" class="secondary">Retake room</button>
   </section>
 
   <section class="hint">
-    <p><strong>Gestul:</strong> vârful arătătorului și al mijlociului, lipite, la frunte, ținute o jumătate de secundă. Același gest te aduce înapoi.</p>
-    <p class="small" id="shortcut"></p>
+    <p><strong>Gesture:</strong> hold index + middle fingers together at your forehead for 0.5s. Repeat to return.</p>
+    <p class="small shortcut-row" id="shortcut"></p>
   </section>
 
   <details>
-    <summary>Mai multe</summary>
+    <summary>Advanced</summary>
     <label class="row">
       <input type="checkbox" id="otherSites">
-      <span>Și pe Zoom și Teams în browser <em>(neîncercat)</em></span>
+      <span>Also enable on Zoom &amp; Teams web <em>(experimental)</em></span>
     </label>
     <label class="row">
       <input type="checkbox" id="debug">
-      <span>Arată punctele mâinii și zona frunții <em>(se vede și la ceilalți)</em></span>
+      <span>Show hand landmarks &amp; forehead zone <em>(visible to others)</em></span>
     </label>
-    <p class="small">După ce schimbi ceva aici, reîncarcă pagina de apel (pe Meet ajunge și să oprești și să repornești camera).</p>
-    <p class="small">Imaginea camerei se prelucrează doar în browserul tău. Extensia nu trimite nimic nicăieri.</p>
+    <p class="small">After toggling advanced options, reload your call tab (on Meet, toggling the camera off/on also works).</p>
   </details>
+
+  <footer class="privacy">100% local in browser &middot; zero network requests</footer>
 
   <script type="module" src="src/popup.js"></script>
 </body>

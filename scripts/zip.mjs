@@ -7,7 +7,7 @@ import zlib from 'node:zlib';
 const ROOT = join(import.meta.dirname, '..');
 const EXT = join(ROOT, 'extension');
 const DIST = join(ROOT, 'dist');
-const TOP = 'dispari-din-cadru';
+const TOP = 'hiraishin-meet';
 
 // 1 ian 2026, 00:00:00 în format DOS
 const DOS_DATE = ((2026 - 1980) << 9) | (1 << 5) | 1;

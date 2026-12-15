@@ -91,15 +91,19 @@
   // Trusted Types: stilurile vin dintr-o foaie de stil construită, textul se pune cu textContent, iar
   // drumul ăsta nu folosește chrome.*, ca să meargă și după ce extensia a fost reîncărcată.
   const NOTE_CSS = `
-    :host { all: initial; position: fixed; top: 16px; left: 0; right: 0; z-index: 2147483647;
+    :host { all: initial; position: fixed; top: 18px; left: 0; right: 0; z-index: 2147483647;
       display: flex; justify-content: center; pointer-events: none; }
-    .note { box-sizing: border-box; max-width: min(560px, calc(100vw - 32px)); margin: 0 16px;
-      padding: 10px 16px 10px 14px; background: #202124; color: #fff; border-left: 4px solid #ffd84d;
-      border-radius: 8px; box-shadow: 0 4px 16px rgb(0 0 0 / 0.35); pointer-events: none;
-      font: 15px/1.4 system-ui, sans-serif; opacity: 0; transition: opacity 0.25s ease; }
-    .note.on { opacity: 1; }
-    .title { font-size: 11px; line-height: 1.3; opacity: 0.55; margin-bottom: 2px; }
-    @media (prefers-reduced-motion: reduce) { .note { transition: none; } }`;
+    .note { box-sizing: border-box; max-width: min(520px, calc(100vw - 32px)); margin: 0 16px;
+      padding: 11px 16px 11px 14px; background: rgb(16 24 40 / 0.92); color: #f8fafc;
+      border: 1px solid rgb(255 255 255 / 0.1); border-left: 3px solid #ffd12e;
+      border-radius: 10px; box-shadow: 0 10px 30px rgb(0 0 0 / 0.4);
+      backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); pointer-events: none;
+      font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      opacity: 0; transform: translateY(-6px); transition: opacity 0.22s ease, transform 0.22s ease; }
+    .note.on { opacity: 1; transform: translateY(0); }
+    .title { font-size: 10.5px; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase;
+      color: #ffd12e; margin-bottom: 3px; }
+    @media (prefers-reduced-motion: reduce) { .note { transition: none; transform: none; } }`;
   const NOTE_ATTR = 'data-ddc-nota';
   const NOTE_MAX_MS = 120000;
   const NOTE_DEFAULT_MS = 10000;
@@ -121,7 +125,7 @@
     noteBox.setAttribute('aria-live', 'polite');
     const title = document.createElement('div');
     title.className = 'title';
-    title.textContent = 'Dispari din cadru';
+    title.textContent = 'Hiraishin Meet';
     noteText = document.createElement('div');
     noteBox.append(title, noteText);
     root.append(noteBox);

@@ -1,8 +1,8 @@
 {
-  "name": "dispari-din-cadru",
+  "name": "hiraishin-meet",
   "version": "0.1.0",
   "private": true,
-  "description": "Extensie Chrome: la gestul cu două degete la frunte dispari din imaginea camerei, în apelurile din browser.",
+  "description": "Chrome extension: two fingers to your forehead to vanish from your webcam in a flash during browser video calls. 100% local.",
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",

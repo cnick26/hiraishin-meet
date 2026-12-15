@@ -11,7 +11,7 @@ const MOTION_TOL = 18;
 // de mult trebuie să difere un punct ca să-l numesc schimbat
 const CELL = 8;
 const SPREAD = 2;
-const CHANGE_TOL = 28;
+const CHANGE_TOL = 34;
 // un punct de mască de la valoarea asta în sus e „om”
 const MASK_PERSON = 32;
 // cât din imagine trebuie să rămână vizibil, departe de om, ca să pot judeca fotografia
@@ -19,9 +19,12 @@ const MIN_SHARE = 0.15;
 // camera își schimbă expunerea când intră omul în cadru: lumina se corectează în limitele astea
 const GAIN_MIN = 0.5;
 const GAIN_MAX = 2;
+// isUsableFrame: cadru negru (pornirea camerei) sau uniform nu poate fi salvat ca „cameră goală”
+const USABLE_LUMA_MIN = 10;
+const USABLE_SPREAD_MIN = 6;
 // createPhotoHealth: peste „bad” fotografia nu mai seamănă cu scena, sub „fine” seamănă
-const HEALTH_BAD = 0.10;
-const HEALTH_FINE = 0.05;
+const HEALTH_BAD = 0.25;
+const HEALTH_FINE = 0.12;
 const HEALTH_BAD_COUNT = 3;     // măsurători rele la rând...
 const HEALTH_BAD_MS = 2000;     // ...întinse pe cel puțin atâta, ca să fie „căzută”
 const HEALTH_FINE_COUNT = 3;    // măsurători bune la rând ca să-și revină
@@ -52,7 +55,28 @@ export function frameMotion(a, b, tol = MOTION_TOL) {
 }
 
 /**
+ * Spune dacă un cadru are imagine reală (nu e negru la pornirea camerei și nu e o culoare uniformă).
+ * @param {Uint8Array} rgb RGB, 3 octeți pe punct
+ * @returns {boolean}
+ */
+export function isUsableFrame(rgb) {
+  if (!rgb || rgb.length < 3) return false;
+  const n = (rgb.length / 3) | 0;
+  let sum = 0;
+  let min = 255;
+  let max = 0;
+  for (let i = 0, k = 0; i < n; i++, k += 3) {
+    const y = luma(rgb[k], rgb[k + 1], rgb[k + 2]);
+    sum += y;
+    if (y < min) min = y;
+    if (y > max) max = y;
+  }
+  return sum / n >= USABLE_LUMA_MIN && max - min >= USABLE_SPREAD_MIN;
+}
+
+/**
  * Compară fotografia camerei goale cu cadrul de acum, doar departe de om.
+ * Pe rezoluții reale (w >= 128), tolerez o deplasare mică a marginilor (capac de laptop mișcat ușor).
  * @param {object} o
  * @param {Uint8Array} o.photo RGB, w*h puncte
  * @param {Uint8Array} o.frame RGB, w*h puncte
@@ -60,7 +84,9 @@ export function frameMotion(a, b, tol = MOTION_TOL) {
  * @returns {{ok:boolean, share:number, changed:number, gain:number[]}}
  *   ok fals = prea puțin fundal vizibil ca să pot judeca; atunci changed 0 și gain [1,1,1]
  */
-export function comparePhoto({ photo, frame, mask, w, h, cell = CELL, spread = SPREAD, tol = CHANGE_TOL }) {
+export function comparePhoto({
+  photo, frame, mask, w, h, cell = CELL, spread = SPREAD, tol = CHANGE_TOL, jitter = Math.floor(w / 128),
+}) {
   const n = w * h;
   const none = { ok: false, share: 0, changed: 0, gain: [1, 1, 1] };
   if (!photo || !frame || !mask || !(n > 0) || photo.length !== n * 3 || frame.length !== n * 3 || mask.length !== n) return none;
@@ -105,17 +131,37 @@ export function comparePhoto({ photo, frame, mask, w, h, cell = CELL, spread = S
   const ratio = (f, p) => (p > 0 ? clamp(f / p) : 1);
   const gain = [ratio(fr, pr), ratio(fg, pg), ratio(fb, pb)];
 
+  const photoLuma = new Uint8Array(n);
+  for (let i = 0, k = 0; i < n; i++, k += 3) {
+    const r = Math.min(255, photo[k] * gain[0]);
+    const g = Math.min(255, photo[k + 1] * gain[1]);
+    const b = Math.min(255, photo[k + 2] * gain[2]);
+    photoLuma[i] = ((r * 77 + g * 150 + b * 29) / 256) | 0;
+  }
+
   let changed = 0;
   for (let y = 0; y < h; y++) {
     const row = ((y / cell) | 0) * cols;
     for (let x = 0; x < w; x++) {
       if (!free[row + ((x / cell) | 0)]) continue;
-      const k = (y * w + x) * 3;
-      const r = Math.min(255, photo[k] * gain[0]);
-      const g = Math.min(255, photo[k + 1] * gain[1]);
-      const b = Math.min(255, photo[k + 2] * gain[2]);
-      const d = luma(frame[k], frame[k + 1], frame[k + 2]) - (r * 77 + g * 150 + b * 29) / 256;
-      if (d > tol || d < -tol) changed++;
+      const idx = y * w + x;
+      const k = idx * 3;
+      const fl = luma(frame[k], frame[k + 1], frame[k + 2]);
+      let d = fl - photoLuma[idx];
+      if (d <= tol && d >= -tol) continue;
+      let matched = false;
+      if (jitter > 0) {
+        const y0 = Math.max(0, y - jitter), y1 = Math.min(h - 1, y + jitter);
+        const x0 = Math.max(0, x - jitter), x1 = Math.min(w - 1, x + jitter);
+        for (let py = y0; py <= y1 && !matched; py++) {
+          const base = py * w;
+          for (let px = x0; px <= x1; px++) {
+            d = fl - photoLuma[base + px];
+            if (d <= tol && d >= -tol) { matched = true; break; }
+          }
+        }
+      }
+      if (!matched) changed++;
     }
   }
   return { ok: true, share, changed: changed / seen, gain };

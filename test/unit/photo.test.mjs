@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  frameMotion, comparePhoto, createPhotoHealth, createPhotoTaker, fitPhoto,
+  frameMotion, isUsableFrame, comparePhoto, createPhotoHealth, createPhotoTaker, fitPhoto,
 } from '../../extension/src/core/photo.js';
 
 const W = 64;
@@ -307,4 +307,35 @@ test('fitPhoto: același format nu decupează, altul decupează centrat', () => 
   const wide = fitPhoto(4 / 3, 16 / 9);
   assert.equal(wide[0], 1);
   near(wide[1], (4 / 3) / (16 / 9), 1e-9, 'sy');
+});
+
+test('isUsableFrame: refuză cadre negre și uniforme, acceptă o scenă reală', () => {
+  assert.equal(isUsableFrame(null), false);
+  assert.equal(isUsableFrame(new Uint8Array(W * H * 3)), false);
+  assert.equal(isUsableFrame(new Uint8Array(W * H * 3).fill(120)), false);
+  assert.equal(isUsableFrame(scene()), true);
+});
+
+test('comparePhoto: la mărimea reală (256×144), o mișcare mică de capac nu strică fotografia, una mare da', () => {
+  const w = 256, h = 144;
+  // dungi late de 32 de puncte, ca muchii reale într-o cameră
+  const room = (shift) => {
+    const out = new Uint8Array(w * h * 3);
+    const colors = [[40, 60, 110], [180, 160, 130], [70, 130, 90]];
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const c = colors[(((x + shift) >> 5) % 3 + 3) % 3];
+        const k = (y * w + x) * 3;
+        out[k] = c[0]; out[k + 1] = c[1]; out[k + 2] = c[2];
+      }
+    }
+    return out;
+  };
+  const emptyMask = new Uint8Array(w * h);
+  const smallBump = comparePhoto({ photo: room(0), frame: room(2), mask: emptyMask, w, h });
+  assert.equal(smallBump.ok, true);
+  assert.ok(smallBump.changed < 0.02, `deplasarea de 2 puncte trebuie absorbită: ${smallBump.changed}`);
+  const bigMove = comparePhoto({ photo: room(0), frame: room(16), mask: emptyMask, w, h });
+  assert.equal(bigMove.ok, true);
+  assert.ok(bigMove.changed > 0.25, `deplasarea mare trebuie prinsă: ${bigMove.changed}`);
 });

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Dispari din cadru",
+  "name": "Hiraishin Meet",
   "version": "0.1.0",
-  "description": "Du două degete la frunte și dispari din imaginea camerei, în apelurile din browser. Totul se prelucrează local.",
+  "description": "Two fingers to your forehead to vanish from your webcam in a flash during browser video calls. 100% local, zero network requests.",
   "minimum_chrome_version": "116",
   "permissions": [
     "storage"
@@ -14,7 +14,7 @@
     "128": "icons/icon-128.png"
   },
   "action": {
-    "default_title": "Dispari din cadru",
+    "default_title": "Hiraishin Meet",
     "default_popup": "popup.html"
   },
   "background": {
@@ -26,7 +26,7 @@
         "default": "Ctrl+Shift+9",
         "mac": "Command+Shift+9"
       },
-      "description": "Dispari din cadru sau revino"
+      "description": "Vanish from frame or return"
     }
   },
   "content_scripts": [

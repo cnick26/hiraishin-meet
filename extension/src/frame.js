@@ -13,7 +13,7 @@ import { HandLandmarker, ImageSegmenter, FaceDetector } from '../vendor/tasks-vi
 import { createGestureDetector, foreheadZone, diagnose } from './core/gesture.js';
 import { createEffectState } from './core/states.js';
 import { toLuma, alignCrop, createCropTracker } from './core/crop.js';
-import { frameMotion, comparePhoto, createPhotoHealth, createPhotoTaker, fitPhoto } from './core/photo.js';
+import { frameMotion, isUsableFrame, comparePhoto, createPhotoHealth, createPhotoTaker, fitPhoto } from './core/photo.js';
 import { effectParams, EFFECT_MS } from './timeline.js';
 import { createRenderer } from './render.js';
 
@@ -27,7 +27,7 @@ const STATUS_EVERY_MS = 1000;
 const PHOTO_CHECK_MS = 700;     // cât de des se compară fotografia cu cadrul de acum
 const PHOTO_REPLACE_MS = 3000;  // o fotografie mai veche de atâta o poate înlocui și o vedere mai mică
 const GAIN_SMOOTH = 0.3;        // cât din corecția de lumină măsurată se aplică la o verificare
-const GAIN_MAX_CHANGED = 0.1;   // peste atâta diferență față de fotografie, lumina măsurată nu mai e de crezut
+const GAIN_MAX_CHANGED = 0.25;  // peste atâta diferență față de fotografie, lumina măsurată nu mai e de crezut
 const LIVE_MS = 2000;           // fila are camera pornită dacă a venit un cadru în ultimele 2 secunde
 const MAX_VIEWS = 3;            // câte mărimi de imagine țin minte deodată
 const ERRORS_BEFORE_RECOVERY = 10;
@@ -294,11 +294,11 @@ function commitPhoto(view, now) {
 // Un rând pe pagina apelului, văzut doar de el (îl desenează bridge.js). Aici se hotărăsc textul și durata.
 
 const NOTES = {
-  need: { text: 'Ca să poți dispărea, ieși două secunde cu totul din cadru: așa țin minte camera goală.', ms: 12000 },
-  refusedNone: { text: 'Încă nu te pot ascunde: n-am imaginea camerei goale. Ieși două secunde cu totul din cadru.', ms: 30000 },
-  refusedStale: { text: 'Nu te pot ascunde: imaginea camerei goale nu mai e bună (s-a mișcat camera sau s-a schimbat lumina). Ieși două secunde cu totul din cadru.', ms: 30000 },
-  changed: { text: 'S-a mișcat camera sau s-a schimbat lumina. Ca să mai poți dispărea, ieși iar două secunde din cadru.', ms: 12000 },
-  ready: { text: 'Gata, am camera goală. De acum gestul te ascunde.', ms: 20000 },
+  need: { text: 'Step out of frame for 2 seconds to capture the empty background.', ms: 12000 },
+  refusedNone: { text: 'No empty background captured yet. Step completely out of frame for 2 seconds.', ms: 30000 },
+  refusedStale: { text: 'Background shifted (camera moved or lighting changed). Step out of frame for 2 seconds to recapture.', ms: 30000 },
+  changed: { text: 'Camera or lighting shifted. Step out of frame for 2 seconds to refresh the background.', ms: 12000 },
+  ready: { text: 'Empty room captured. Two fingers to your forehead will now vanish you.', ms: 20000 },
 };
 const READY_AGAIN_MS = 5000;    // după ce omul se întoarce în cadru, „gata” mai stă atâta
 const NOTE_BAD_MS = 2500;       // fotografia lipsă sau căzută atâta timp, cu omul în cadru, înainte de o notă nepoftită
@@ -578,8 +578,8 @@ function process(bitmap, wantOutput, split, frameTs, needRef) {
     refSmall = small;
     const motion = frameMotion(view.prevSmall, small);
     view.prevSmall = small;
-    // cadru gol: nici siluetă, nici mână, nici față la ultima căutare
-    const empty = person.area < 0.003 && lastHands.length === 0 && !faceNow;
+    // cadru gol și cu imagine reală: nici siluetă, nici mână, nici față, nici cadru negru de pornire
+    const empty = person.area < 0.003 && lastHands.length === 0 && !faceNow && isUsableFrame(small);
     const verdict = view.taker.update(now, { empty, motion });
     if (verdict === 'snap') {
       closeBitmap(view.candidate);
@@ -805,7 +805,7 @@ function onMessage(event) {
   } catch (err) {
     lastError = err;
     errorsInRow++;
-    if (errorsInRow === 1) console.warn('[Dispari din cadru] cadru sărit:', err);
+    if (errorsInRow === 1) console.warn('[Hiraishin Meet] skipped frame:', err);
   } finally {
     try { bitmap && bitmap.close(); } catch {}
   }
@@ -818,6 +818,6 @@ function onMessage(event) {
 }
 
 init().catch((err) => {
-  console.warn('[Dispari din cadru] nu a pornit:', err);
+  if (!orphaned()) console.warn('[Hiraishin Meet] failed to start:', err);
   giveUp(err);
 });
