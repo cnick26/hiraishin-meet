@@ -10,11 +10,13 @@
 // Nimic de aici nu face cereri de rețea: biblioteca și modelele sunt în extensie.
 
 import { HandLandmarker, ImageSegmenter, FaceDetector } from '../vendor/tasks-vision/vision_bundle.mjs';
-import { createGestureDetector, foreheadZone, diagnose } from './core/gesture.js';
+import { createGestureDetector, foreheadZone, diagnose, DEFAULTS as GESTURE_DEFAULTS } from './core/gesture.js';
 import { createEffectState } from './core/states.js';
 import { toLuma, alignCrop, createCropTracker } from './core/crop.js';
 import { frameMotion, isUsableFrame, comparePhoto, createPhotoHealth, createPhotoTaker, fitPhoto } from './core/photo.js';
 import { effectParams, EFFECT_MS } from './timeline.js';
+import { driftOf, drawTear, faceFrame, makeFlock, steadyFace, torsoOf } from './crows.js';
+import { DEFAULT_SKIN, SKINS, skinId } from './skins.js';
 import { createRenderer } from './render.js';
 
 const TAG = 'ddc';
@@ -52,7 +54,7 @@ function post(msg, transfer, target = parentWindow, origin = parentOrigin) {
   }
 }
 
-const config = { enabled: true, debug: false };
+const config = { enabled: true, debug: false, skin: DEFAULT_SKIN };
 // Fila în care stă iframe-ul: starea și comenzile sunt ale ei, nu ale altor file cu apel deschis.
 // 0 = nu s-a putut afla; atunci starea se scrie la `status:0`.
 let tabId = 0;
@@ -64,9 +66,15 @@ const refLog = [];              // { ts, at, lum, mask | null, w, h }
 let lastCrop = null;            // ultima decupare măsurată: { s, ox, oy }; de lângă ea pornește căutarea următoare
 const cropTracker = createCropTracker(); // decuparea cu care se desenează luminile
 let cropScore = null;           // cât de bine s-a potrivit ultima măsurătoare reușită (corelația, 0..1)
+let stage = null;               // cadrul la dublul mărimii măștii, pe placa video (shrink)
+let stageCtx = null;
+let closeCanvas = null;         // fața, decupată de aproape pentru detector
+let closeCtx = null;
+const CLOSE_SIZE = 192;
 let cropCanvas = null;          // unde se desenează imaginea ieșită din pagină ca să i se citească luminanța
 let cropCtx = null;
-const gesture = createGestureDetector();
+// câte un detector pe skin: fiecare skin are semnul lui
+const gestures = Object.fromEntries(Object.entries(SKINS).map(([id, skin]) => [id, createGestureDetector(skin.gesture)]));
 const effect = createEffectState({ outMs: EFFECT_MS.out, inMs: EFFECT_MS.in });
 
 let tasks = null;          // { h, s, f }: mâna, silueta, fața
@@ -90,6 +98,7 @@ let lastFaceAt = -Infinity;
 let lastHands = [];
 let holdConsumed = false;
 let transitionStart = 0;
+let transitionSkin = DEFAULT_SKIN; // skin-ul cu care a pornit tranziția: unul ales pe parcurs așteaptă următoarea
 let errorsInRow = 0;
 let lastDiag = null;
 
@@ -143,6 +152,7 @@ async function createTasks(delegate) {
 
 function adoptTasks(made) {
   tasks = made;
+  rehearse();
   // modelul selfie dă o singură hartă (omul) sau două (fundal, om), după versiune
   const labels = tasks.s.getLabels ? tasks.s.getLabels() : [];
   personIndex = labels.findIndex((l) => /person|selfie|foreground|human/i.test(l));
@@ -163,9 +173,10 @@ async function findTabId() {
 
 async function init() {
   tabId = await findTabId();
-  const stored = await chrome.storage.local.get(['enabled', 'debug']);
+  const stored = await chrome.storage.local.get(['enabled', 'debug', 'skin']);
   config.enabled = stored.enabled !== false;
   config.debug = stored.debug === true;
+  config.skin = skinId(stored.skin);
 
   spareRenderer = createRenderer();
   // pe un calculator fără accelerare video, modelele merg mai repede pe procesor
@@ -185,7 +196,7 @@ async function init() {
 
 function resetEffect() {
   effect.reset();
-  gesture.reset();
+  for (const detector of Object.values(gestures)) detector.reset();
   holdConsumed = false;
 }
 
@@ -197,6 +208,13 @@ function onStorageChanged(changes, area) {
     post({ type: 'config', enabled: config.enabled });
   }
   if (changes.debug) config.debug = changes.debug.newValue === true;
+  if (changes.skin) {
+    config.skin = skinId(changes.skin.newValue);
+    for (const detector of Object.values(gestures)) detector.reset();
+    holdConsumed = false;
+    for (const view of views.values()) view.renderer.prepare(config.skin);
+    rehearse();
+  }
   if (changes.cmd && changes.cmd.newValue) {
     // comenzile sunt pentru fila în care merge camera acum, nu pentru una rămasă deschisă,
     // și doar pentru fila căreia i-au fost date
@@ -262,8 +280,8 @@ function syncPhoto(view) {
   view.renderer.setPhoto(photo.bitmap);
   view.fit = fitPhoto(photo.w / photo.h, view.w / view.h);
   const [sx, sy] = view.fit;
-  view.photoCtx.drawImage(photo.bitmap, ((1 - sx) / 2) * photo.w, ((1 - sy) / 2) * photo.h,
-    sx * photo.w, sy * photo.h, 0, 0, view.maskW, view.maskH);
+  shrink(view.photoCtx, photo.bitmap, view.maskW, view.maskH,
+    [((1 - sx) / 2) * photo.w, ((1 - sy) / 2) * photo.h, sx * photo.w, sy * photo.h]);
   view.photoSmall = readRgb(view.photoCtx, view.maskW, view.maskH);
   view.health.reset();
   view.gain = [1, 1, 1];
@@ -298,7 +316,7 @@ const NOTES = {
   refusedNone: { text: 'No empty background captured yet. Step completely out of frame for 2 seconds.', ms: 30000 },
   refusedStale: { text: 'Background shifted (camera moved or lighting changed). Step out of frame for 2 seconds to recapture.', ms: 30000 },
   changed: { text: 'Camera or lighting shifted. Step out of frame for 2 seconds to refresh the background.', ms: 12000 },
-  ready: { text: 'Empty room captured. Two fingers to your forehead will now vanish you.', ms: 20000 },
+  ready: { get text() { return `Empty room captured. ${SKINS[config.skin].gestureText} will now vanish you.`; }, ms: 20000 },
 };
 const READY_AGAIN_MS = 5000;    // după ce omul se întoarce în cadru, „gata” mai stă atâta
 const NOTE_BAD_MS = 2500;       // fotografia lipsă sau căzută atâta timp, cu omul în cadru, înainte de o notă nepoftită
@@ -368,8 +386,9 @@ function trigger(now, view, announce = false) {
     refuse(now, view);
     return;
   }
-  if (!effect.trigger(now)) return;
+  if (!effect.trigger(now, SKINS[config.skin])) return;
   transitionStart = now;
+  transitionSkin = config.skin;
   // la o comandă (nu la gest) pagina e încă în repaus: îi spun să-mi trimită fiecare cadru de acum
   if (announce) post({ type: 'mode', mode: 'fx', hidden: true });
 }
@@ -403,6 +422,7 @@ function getView(w, h) {
       // dacă placa video nu mai dă un context, mărimea asta rămâne neprelucrată; celelalte merg
       try { renderer = createRenderer(); } catch { return null; }
     }
+    renderer.prepare(config.skin);
     const maskW = SEG_WIDTH;
     const maskH = Math.max(16, Math.round((SEG_WIDTH * h) / w));
     const segCanvas = new OffscreenCanvas(maskW, maskH);
@@ -432,6 +452,11 @@ function getView(w, h) {
       prevSmall: null,
       lastCheckAt: 0,
       lastChanged: 0,
+      flockAt: -1,              // tranziția pentru care are vederea stolul pregătit
+      face: null,               // cât țin ciorile: fața (faceFrame), dacă s-a pierdut, mijlocul trupului
+      faceLost: false,
+      torso: null,
+      pin: null,                // și unde erau ele la începutul efectului
     };
     views.set(key, view);
   }
@@ -452,9 +477,21 @@ function readRgb(ctx, w, h) {
   return out;
 }
 
+// Cadrul, la mărimea măștii, într-un canvas din care se citesc punctele. Trece întâi printr-unul de pe placa video:
+// altfel tot cadrul de 1920×1080 ar veni de pe ea la fiecare imagine, doar ca să fie micșorat (13 ms).
+function shrink(ctx, image, w, h, from = [0, 0, image.width, image.height]) {
+  if (!stage || stage.width !== 2 * w || stage.height !== 2 * h) {
+    stage = new OffscreenCanvas(2 * w, 2 * h);
+    stageCtx = stage.getContext('2d', { alpha: false });
+    stageCtx.imageSmoothingQuality = 'medium';
+  }
+  stageCtx.drawImage(image, ...from, 0, 0, 2 * w, 2 * h);
+  ctx.drawImage(stage, 0, 0, w, h);
+}
+
 function segment(view, bitmap, ts) {
   const { maskW, maskH, maskNow, maskHeld, person } = view;
-  view.segCtx.drawImage(bitmap, 0, 0, maskW, maskH);
+  shrink(view.segCtx, bitmap, maskW, maskH);
   let ok = false;
   tasks.s.segmentForVideo(view.segCanvas, ts, (result) => {
     const masks = result.confidenceMasks;
@@ -517,6 +554,42 @@ function keepRef(view, state, small, now, frameTs) {
   if (refLog.length > REF_KEEP) refLog.shift();
 }
 
+let rehearsed = false;
+
+// Primul cadru al efectului cu ciori are cel mai mult de socotit (locul feței, stolul, harta ruperii), iar un cod
+// rulat prima oară merge de câteva ori mai încet: îl rulez o dată înainte, ca efectul să nu pornească sacadat.
+function rehearse() {
+  if (rehearsed || !tasks || config.skin !== 'crows') return;
+  rehearsed = true;
+  try {
+    const aspect = 16 / 9, bbox = [0.3, 0.2, 0.7, 1], face = faceFrame(null, aspect, bbox), w = SEG_WIDTH, h = Math.round(SEG_WIDTH / aspect);
+    const mask = new Float32Array(w * h).fill(1);
+    for (let i = 0; i < 4; i++) {
+      drawTear({ flock: makeFlock({ mask, w, h, bbox, aspect, face }), bbox, aspect, face, back: i % 2 === 1 });
+    }
+    closeFace(new OffscreenCanvas(320, 180), face);
+  } catch (err) {
+    console.warn('[Hiraishin Meet] rehearsal failed:', err);
+  }
+}
+
+// Fața, căutată doar în jurul locului ei de la cadrul dinainte. Detectorul vede imaginea la 128 de puncte: pe tot
+// cadrul, ochii îi ies greșiți cu jumătate din distanța dintre ei, iar de aproape cu o zecime, la același preț.
+function closeFace(bitmap, near) {
+  const { width: w, height: h } = bitmap;
+  const side = 6 * near.d * h, x = (near.x + 0.4 * near.mouth * near.down[0]) * h - side / 2, y = (near.y + 0.4 * near.mouth * near.down[1]) * h - side / 2;
+  if (!closeCanvas) {
+    closeCanvas = new OffscreenCanvas(CLOSE_SIZE, CLOSE_SIZE);
+    closeCtx = closeCanvas.getContext('2d', { alpha: false });
+  }
+  closeCtx.fillRect(0, 0, CLOSE_SIZE, CLOSE_SIZE);
+  closeCtx.drawImage(bitmap, x, y, side, side, 0, 0, CLOSE_SIZE, CLOSE_SIZE);
+  const found = pickFace(tasks.f.detectForVideo(closeCanvas, ++lastTs));
+  if (!found) return null;
+  const back = (p) => ({ ...p, x: (x + p.x * side) / w, y: (y + p.y * side) / h });
+  return { rightEye: back(found.rightEye), leftEye: back(found.leftEye), nose: back(found.nose), mouth: back(found.mouth) };
+}
+
 function pickFace(result) {
   let best = null;
   let bestSize = 0;
@@ -534,7 +607,8 @@ function pickFace(result) {
 // Are stratul de lumini ceva de arătat la parametrii ăștia?
 function hasLights(p) {
   return p.flash > 0.001 || p.beam > 0.001 || p.ringIntensity > 0.001 || p.sparkIntensity > 0.001 ||
-    (p.tip && p.charge > 0.001) || (p.tint > 0.001 && p.personOpacity > 0.001 && p.plateMix > 0.001);
+    (p.tip && p.charge > 0.001) || ((p.tint > 0.001 || p.ink > 0.001) && p.personOpacity > 0.001 && p.plateMix > 0.001) ||
+    p.flock > 0;
 }
 
 /**
@@ -570,7 +644,15 @@ function process(bitmap, wantOutput, split, frameTs, needRef) {
 
   // silueta, fotografia camerei goale și potrivirea ei
   // cât cadrul pare gol, silueta se caută la fiecare analiză: fotografia se sprijină pe ea
-  const doSeg = wantOutput || active || needRef || view.frames % SEG_EVERY_IDLE === 0 || !person.seen || view.taker.watching;
+  // cât zboară ciorile, silueta ajunge la fiecare al doilea cadru: omul nu se decupează după ea, spune doar unde e el
+  const playing = effect.state === 'vanishing' || effect.state === 'returning';
+  const crowing = playing && transitionSkin === 'crows' && view.face && !view.faceLost;   // atunci fața se caută de aproape, mai jos
+  // cât omul e ascuns, imaginea e doar fotografia, iar aici se așteaptă semnul de întoarcere: mâna într-un cadru,
+  // fața și silueta în celălalt, altfel camera goală ar curge la 20 de cadre pe secundă
+  const hiding = effect.state === 'absent';
+  const handTurn = !playing && !(hiding && view.frames % 2 === 1);
+  const rest = crowing ? view.frames % 2 === 1 : hiding && handTurn;
+  const doSeg = ((wantOutput || active) && !rest) || needRef || (!active && view.frames % SEG_EVERY_IDLE === 0) || !person.seen || view.taker.watching;
   let refSmall = null;       // copia mică a cadrului, dacă silueta s-a calculat pe el
   if (doSeg && segment(view, bitmap, ts)) {
     renderer.setMask(view.maskNow, view.maskW, view.maskH);
@@ -606,10 +688,11 @@ function process(bitmap, wantOutput, split, frameTs, needRef) {
   }
 
   // mâna și fața
-  const handResult = tasks.h.detectForVideo(bitmap, ts);
-  lastHands = handResult.landmarks || [];
+  // cât ține efectul gestul nu contează, iar căutarea mâinii ia mai mult decât tot restul cadrului: mâna rămâne
+  // cum era (una ținută ridicată nu pornește nimic singură), ca efectul să curgă
+  if (handTurn) lastHands = tasks.h.detectForVideo(bitmap, ts).landmarks || [];
   // cât cadrul pare gol, fața se caută la fiecare analiză: de ea atârnă fotografia de fundal
-  if (frameCount % FACE_EVERY === 0 || lastHands.length > 0 || !lastFace || person.area < 0.003) {
+  if (hiding ? !handTurn : !crowing && (frameCount % FACE_EVERY === 0 || !lastFace || playing || lastHands.length > 0 || person.area < 0.003)) {
     const found = pickFace(tasks.f.detectForVideo(bitmap, ts));
     faceNow = !!found;
     if (found) {
@@ -623,7 +706,7 @@ function process(bitmap, wantOutput, split, frameTs, needRef) {
   // altfel ținerea gestului nu s-ar aduna niciodată. Plafonul ține gestul cinstit: e nevoie
   // de cel puțin trei detecții pe jumătatea de secundă, nu de două treceri ale mâinii.
   const graceMs = Math.min(300, 2.5 * sampleGap);
-  const g = gesture.update({ t: now, aspect, hands: lastHands, face, graceMs });
+  const g = gestures[config.skin].update({ t: now, aspect, hands: lastHands, face, graceMs });
   if (!g.pose) holdConsumed = false;
   if (g.triggered) { holdConsumed = true; trigger(now, view); }
 
@@ -633,7 +716,7 @@ function process(bitmap, wantOutput, split, frameTs, needRef) {
   const transitioning = tick.state === 'vanishing' || tick.state === 'returning';
   // fără fotografie bună nu se schimbă nimic în imaginea trimisă, nici lumina de la degete
   const blocked = tick.state === 'present' && !canHide(view, now);
-  const charge = holdConsumed || transitioning || blocked ? 0 : g.progress;
+  const charge = holdConsumed || transitioning || blocked || !SKINS[config.skin].tipGlow ? 0 : g.progress;
   trackNotes(now, view, tick.state);
   if (needRef && refSmall && typeof frameTs === 'number') keepRef(view, tick.state, refSmall, now, frameTs);
   const fx = tick.state !== 'present' || charge > 0 || config.debug;
@@ -641,7 +724,10 @@ function process(bitmap, wantOutput, split, frameTs, needRef) {
   let out = null;
   let lights = null;
   if (wantOutput) {
-    const params = effectParams(tick.state, now - transitionStart);
+    const skin = transitioning ? transitionSkin : config.skin;
+    const params = effectParams(tick.state, now - transitionStart, skin);
+    params.skin = skin;
+    params.facing = tick.state === 'returning' ? -1 : 1;
     params.center = { x: person.cx, y: person.cy };
     params.bbox = [person.x0, person.y0, person.x1, person.y1];
     params.charge = charge;
@@ -650,8 +736,33 @@ function process(bitmap, wantOutput, split, frameTs, needRef) {
     params.plateFit = view.fit;
     params.plateGain = view.gain;
     params.debug = config.debug
-      ? { points: lastHands.flat(), zone: face ? foreheadZone(face, aspect) : null }
+      ? { points: lastHands.flat(), zone: face ? foreheadZone(face, aspect, { ...GESTURE_DEFAULTS, ...SKINS[config.skin].gesture }) : null }
       : null;
+    const fresh = view.flockAt !== transitionStart;
+    if (skin === 'crows' && transitioning) {
+      // o față pierdută la mijlocul tranziției rămâne unde a fost văzută ultima oară
+      if (fresh) view.faceLost = !face;
+      if (fresh || (view.faceLost && face)) view.face = faceFrame(face, aspect, params.bbox);
+      for (let look = fresh ? 2 : 1; look > 0 && (face || !fresh); look--) {
+        // la început locul ei se știe doar aproximativ: prima căutare îl îndreaptă, a doua îl ia de aproape
+        const found = closeFace(bitmap, view.face);
+        view.faceLost = !found;
+        if (!found) break;
+        lastFace = found;
+        lastFaceAt = now;
+        view.face = fresh ? faceFrame(found, aspect, params.bbox) : steadyFace(view.face, faceFrame(found, aspect, params.bbox));
+      }
+      const torso = torsoOf({ mask: view.maskNow, w: view.maskW, h: view.maskH, aspect, face: view.face });
+      view.torso = fresh || torso === null || view.torso === null ? torso : view.torso + (torso - view.torso) * 0.5;
+      if (fresh) view.pin = { face: view.face, torso: view.torso };
+      params.face = view.face;
+      params.drift = driftOf(view.pin, { face: view.face, torso: view.torso });
+    }
+    if (params.face && fresh) {
+      view.flockAt = transitionStart;
+      const flock = makeFlock({ mask: view.maskNow, w: view.maskW, h: view.maskH, bbox: params.bbox, aspect, face: params.face });
+      renderer.setFlock(flock, drawTear({ flock, bbox: params.bbox, aspect, face: params.face, back: tick.state === 'returning' }));
+    }
     params.layer = split ? 1 : 0;
     out = renderer.compose(params);
     if (split && hasLights(params)) {
@@ -663,7 +774,7 @@ function process(bitmap, wantOutput, split, frameTs, needRef) {
   stats.frames++;
   stats.ms += performance.now() - now;
   // în modul de reglaj, starea spune și ce condiție a gestului lipsește
-  lastDiag = config.debug ? diagnose({ aspect, hands: lastHands, face }) : null;
+  lastDiag = config.debug ? diagnose({ aspect, hands: lastHands, face }, SKINS[config.skin].gesture) : null;
   if (now - stats.lastStatus >= (config.debug ? 300 : STATUS_EVERY_MS)) writeStatus(now, tick.state, view, w, h);
   return { mode: fx ? 'fx' : 'pass', hidden: tick.state !== 'present', fast: lastHands.length > 0, out, lights };
 }

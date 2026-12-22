@@ -13,8 +13,8 @@ export const TIMINGS = Object.freeze({
 const clamp01 = (v) => Math.min(1, Math.max(0, v));
 
 export function createEffectState(options = {}) {
-  const outMs = options.outMs ?? TIMINGS.outMs;
-  const inMs = options.inMs ?? TIMINGS.inMs;
+  let outMs = options.outMs ?? TIMINGS.outMs;
+  let inMs = options.inMs ?? TIMINGS.inMs;
   let state = 'present';
   let startT = 0;
 
@@ -24,11 +24,13 @@ export function createEffectState(options = {}) {
     else if (state === 'returning' && t - startT >= inMs) state = 'present';
   }
 
-  function trigger(t) {
+  // `timings` ({ outMs, inMs }) schimbă duratele de la tranziția asta încolo: fiecare skin le are pe ale lui.
+  function trigger(t, timings = null) {
     advance(t);
     if (state === 'present') state = 'vanishing';
     else if (state === 'absent') state = 'returning';
     else return false;
+    if (timings) { outMs = timings.outMs; inMs = timings.inMs; }
     startT = t;
     return true;
   }

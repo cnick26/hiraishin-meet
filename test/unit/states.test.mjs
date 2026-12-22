@@ -92,3 +92,13 @@ test('reset duce în present din orice stare', () => {
   assert.equal(effect.trigger(2000), true);
   assert.equal(effect.state, 'vanishing');
 });
+
+test('duratele date la trigger țin pentru tranziția aceea', () => {
+  const effect = createEffectState();
+  effect.trigger(0, { outMs: 1500, inMs: 1200 });
+  assert.equal(effect.tick(1499).state, 'vanishing');
+  assert.equal(effect.tick(1500).state, 'absent');
+  effect.trigger(2000, { outMs: 700, inMs: 700 });
+  assert.equal(effect.tick(2699).state, 'returning');
+  assert.equal(effect.tick(2700).state, 'present');
+});

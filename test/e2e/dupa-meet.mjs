@@ -10,6 +10,7 @@
 //   node test/e2e/dupa-meet.mjs --video=<fișier .mjpeg cu un om>
 //   --chromium        în Chromium-ul Playwright, nu în Google Chrome instalat
 //   --shots=<folder>  unde salvează câte un cadru din dispariție (implicit test/e2e/.tmp/dupa-meet)
+//   --skin=<flash|crows>  skin-ul efectului (implicit flash); la ciori se verifică doar că stolul se vede peste verde
 //   --doar=<variante> doar variantele numite, despărțite prin virgulă
 //
 // Variantele încercate:
@@ -27,6 +28,7 @@
 // Nu pornește camera reală și nu folosește profilul tău de Chrome.
 
 import { chromium } from 'playwright';
+import { SKINS } from '../../extension/src/skins.js';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -42,6 +44,8 @@ const opt = (name) => {
 };
 const video = opt('video') ? path.resolve(opt('video')) : null;
 const shotsDir = path.resolve(opt('shots') || path.join(tmpDir, 'dupa-meet'));
+const skin = opt('skin') || 'flash';
+const EFFECT_WAIT_MS = SKINS[skin].outMs + 600, RETURN_WAIT_MS = SKINS[skin].inMs + 600;
 const useChrome = !args.includes('--chromium');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -135,7 +139,7 @@ window.__measure = (ms, grab) => new Promise((resolve) => {
     for (let yy = 0; yy < 180; yy++) for (let xx = 0; xx < 320; xx++) {
       if (xx > 60 && xx < 260) continue;
       const i = (yy * 320 + xx) * 4; tot++;
-      if (d[i] > 24 || d[i + 2] > 24) lit++;
+      if (d[i] > 24 || d[i + 2] > 24 || d[i + 1] < 90) lit++; // sau ciori: negru peste verde
     }
     const frac = lit / tot; n++; lastLit = frac;
     if (frac > 0.005) litFrames++;
@@ -213,7 +217,7 @@ async function runVariant(variant) {
     const control = await context.newPage();
     await control.goto(`chrome-extension://${extensionId}/popup.html`);
     const enabled = variant !== 'oprita';
-    await control.evaluate((on) => chrome.storage.local.set({ enabled: on, debug: false }), enabled);
+    await control.evaluate((on) => chrome.storage.local.set({ enabled: on.enabled, debug: false, skin: on.skin }), { enabled, skin });
     // fiecare filă își scrie starea la `status:<idFilă>`: iau pe cea mai proaspătă, cu id-ul filei în `tab`
     const readStatus = () => control.evaluate(async () => {
       const all = await chrome.storage.local.get(null);
@@ -276,20 +280,20 @@ async function runVariant(variant) {
 
     await page.evaluate(() => window.__base());
     await toggle();
-    const [out, spot] = await page.evaluate(() => Promise.all([window.__measure(1300, true), window.__lights(1300)]));
+    const [out, spot] = await page.evaluate((ms) => Promise.all([window.__measure(ms, true), window.__lights(ms)]), EFFECT_WAIT_MS);
     if (out.shot) await writeFile(path.join(shotsDir, `${variant}-dispare.jpg`), Buffer.from(out.shot.split(',')[1], 'base64'));
-    if (staged) check('la dispariție luminile se văd peste verde (puse după pagină)', out.litFrames >= 1 && out.maxLit > 1, `${out.litFrames} cadre, cel mult ${out.maxLit.toFixed(1)}% din verde luminat`);
+    if (staged) check('la dispariție luminile se văd peste verde (puse după pagină)', out.litFrames >= 1 && out.maxLit > 1, `${out.litFrames} cadre, cel mult ${out.maxLit.toFixed(1)}% din verde luminat; ${out.fps.toFixed(1)} cadre/s`);
     else check('fără etaj, luminile rămân la cameră și pagina le taie', out.litFrames === 0, `${out.litFrames} cadre cu lumini peste verde`);
     check('la sfârșitul dispariției nu rămâne nicio lumină', out.lastLit < 0.5, `${out.lastLit.toFixed(1)}%`);
 
     // locul luminilor: fără decupare e locul omului în imaginea camerei; cu decupare trebuie să fie
     // locul omului în imaginea decupată, adică (p - o) * s
-    if (video && variant === 'main') {
+    if (video && variant === 'main' && skin === 'flash') {
       plain = spot.x !== null ? spot : null;
       check('locul luminilor se poate măsura (pata de lumină a siluetei)', !!plain,
         `x=${spot.x === null ? '?' : spot.x.toFixed(0)}, y=${spot.y === null ? '?' : spot.y.toFixed(0)} din ${spot.width}×${spot.height}; pata are ${(spot.share * 100).toFixed(1)}% din imagine`);
     }
-    if (video && CROPS[variant]) {
+    if (video && CROPS[variant] && skin === 'flash') {
       const truth = spot.crop;
       const seen = (await status()).crop || null;
       if (!plain || !truth || spot.x === null) {
@@ -321,7 +325,7 @@ async function runVariant(variant) {
     check('starea e „ascuns”', (await status()).state === 'absent');
 
     await toggle();
-    const back = await page.evaluate(() => window.__measure(1300));
+    const back = await page.evaluate((ms) => window.__measure(ms), RETURN_WAIT_MS);
     if (staged) check('la revenire luminile se văd peste verde', back.litFrames >= 1 && back.maxLit > 1, `${back.litFrames} cadre, cel mult ${back.maxLit.toFixed(1)}%`);
     else check('fără etaj, nici la revenire nu apar lumini peste verde', back.litFrames === 0);
     const after = await page.evaluate(() => window.__measure(2000));

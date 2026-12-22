@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hiraishin Meet: skin preview</title>
+<style>
+  body { margin: 0; padding: 16px; background: #0f1623; color: #f2f4f7; font: 14px/1.4 system-ui, sans-serif; }
+  canvas { display: block; width: 100%; max-width: 960px; border-radius: 10px; background: #000; }
+  .bar { display: flex; gap: 8px; align-items: center; margin: 12px 0; flex-wrap: wrap; }
+  button, select { font: inherit; padding: 7px 12px; border-radius: 8px; border: 1px solid #253147; background: #172033; color: inherit; cursor: pointer; }
+  button.main { background: #ffd12e; color: #1a1400; border-color: transparent; font-weight: 650; }
+  #info { color: #98a2b3; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<canvas id="view" width="1280" height="720"></canvas>
+<div class="bar">
+  <select id="skin"><option value="crows">Itachi crows</option><option value="flash">Golden flash</option></select>
+  <button id="go" class="main" type="button">Vanish</button>
+  <label><input type="checkbox" id="loop" checked> Loop</label>
+  <label><input type="checkbox" id="slow"> Slow (0.25x)</label>
+  <label><input type="checkbox" id="move"> Move</label>
+  <span id="info"></span>
+</div>
+<p id="err"></p>
+<!-- Pagină de probă pentru skin-uri: desenul extensiei (render.js, timeline.js, crows.js) pe o imagine
+     fixă, fără cameră și fără modele. Se servește din rădăcina proiectului:
+       python3 -m http.server 8791   apoi   http://localhost:8791/test/demo/skins.html
+     ?skin=crows&state=vanishing&ms=600 îngheață un moment al tranziției. Cu „Move” (sau ?move=1) omul se leagănă. Are nevoie de test/assets/. -->
+<script type="module">
+import { createRenderer } from '../../extension/src/render.js';
+import { effectParams } from '../../extension/src/timeline.js';
+import { makeFlock, drawTear, driftOf, faceFrame, torsoOf } from '../../extension/src/crows.js';
+import { SKINS } from '../../extension/src/skins.js';
+
+const H = Number(new URLSearchParams(location.search).get('h')) || 720, W = Math.round(H * 16 / 9), MW = 256, MH = 144;
+const $ = (id) => document.getElementById(id);
+const query = new URLSearchParams(location.search);
+const load = (src) => new Promise((ok, bad) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => bad(new Error('missing ' + src)); i.src = src; });
+
+try {
+  const [wall, man] = await Promise.all([load('../assets/perete.png'), load('../assets/om-decupat.png')]);
+  const place = (ctx, w, h) => {
+    const mh = h * 0.92, mw = mh * man.width / man.height;
+    ctx.drawImage(man, (w - mw) / 2, h - mh, mw, mh);
+  };
+  const scene = new OffscreenCanvas(W, H);
+  const sctx = scene.getContext('2d');
+  sctx.drawImage(wall, 0, 0, W, H);
+  const photo = await createImageBitmap(scene);
+  place(sctx, W, H);
+  let frame = await createImageBitmap(scene);
+  const small = new OffscreenCanvas(MW, MH);
+  const mctx = small.getContext('2d');
+  place(mctx, MW, MH);
+  const px = mctx.getImageData(0, 0, MW, MH).data;
+  let mask = new Uint8Array(MW * MH);
+  let x0 = MW, y0 = MH, x1 = 0, y1 = 0, sx = 0, sy = 0, n = 0;
+  for (let i = 0; i < mask.length; i++) {
+    mask[i] = px[i * 4 + 3];
+    if (mask[i] > 127) { const x = i % MW, y = (i / MW) | 0; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); sx += x; sy += y; n++; }
+  }
+  // ?mask=rough: conturul în trepte pe care îl dă modelul pe o cameră slabă (blocuri de 2 puncte, fără margini fine)
+  if (query.get('mask') === 'rough') {
+    const fine = mask.slice();
+    for (let i = 0; i < mask.length; i++) mask[i] = fine[(((i / MW) | 0) & ~1) * MW + ((i % MW) & ~1)] > 127 ? 255 : 0;
+  }
+  const bbox = [x0 / MW, y0 / MH, (x1 + 1) / MW, (y1 + 1) / MH];
+  const center = { x: sx / n / MW, y: sy / n / MH };
+
+  // ochii și gura omului din imagine
+  const spots = { rightEye: { x: 0.478, y: 0.236 }, leftEye: { x: 0.52, y: 0.236 }, mouth: { x: 0.499, y: 0.322 } };
+  let face = faceFrame(spots, W / H, bbox), pin = null;
+
+  // omul care se mișcă: se leagănă din scaun și se apleacă, deci capul se duce mai departe decât trupul
+  $('move').checked = query.has('move');
+  function moveTo(t) {
+    const shift = 0.055 * Math.sin(t * 2.1), lean = 0.11 * Math.sin(t * 2.1 + 0.5) - 0.0527, dip = 0.012 * (1 - Math.cos(t * 4.2));
+    const put = (ctx, w, h) => { ctx.setTransform(1, 0, -lean, 1, (shift + lean) * h, dip * h); place(ctx, w, h); ctx.setTransform(1, 0, 0, 1, 0, 0); };
+    sctx.drawImage(wall, 0, 0, W, H);
+    put(sctx, W, H);
+    frame = scene;
+    mctx.clearRect(0, 0, MW, MH);
+    put(mctx, MW, MH);
+    const px = mctx.getImageData(0, 0, MW, MH).data;
+    for (let i = 0; i < mask.length; i++) mask[i] = px[i * 4 + 3];
+    renderer.setMask(mask, MW, MH);
+    const go = ({ x, y }) => ({ x: x + (shift + lean - lean * y) * H / W, y: y + dip });
+    face = faceFrame({ rightEye: go(spots.rightEye), leftEye: go(spots.leftEye), mouth: go(spots.mouth) }, W / H, bbox);
+  }
+  const now = () => ({ face, torso: torsoOf({ mask, w: MW, h: MH, aspect: W / H, face }) });
+
+  const renderer = createRenderer();
+  renderer.setPhoto(photo);
+  renderer.setMask(mask, MW, MH);
+  Object.assign($('view'), { width: W, height: H });
+  const out = $('view').getContext('2d');
+
+  let skin = query.get('skin') || 'crows';
+  $('skin').value = skin;
+  let state = 'present';
+  let since = 0;
+  let clock = 0;
+  let last = performance.now();
+  const frozen = query.has('ms') ? { state: query.get('state') || 'vanishing', ms: Number(query.get('ms')) } : null;
+  const layer = Number(query.get('layer') || 0);
+
+  function start(next) {
+    state = next;
+    since = clock;
+    renderer.prepare(skin);
+    const flock = makeFlock({ mask, w: MW, h: MH, bbox, aspect: W / H, face });
+    renderer.setFlock(flock, drawTear({ flock, bbox, aspect: W / H, face, back: next === 'returning' }));
+    pin = now();
+  }
+  function toggle() {
+    if (state === 'present') start('vanishing');
+    else if (state === 'absent') start('returning');
+  }
+  $('go').onclick = toggle;
+  $('skin').onchange = () => { skin = $('skin').value; };
+  if (frozen) { if ($('move').checked) moveTo(0); start(frozen.state); }
+
+  function draw(now) {
+    if (now - last < 31) { requestAnimationFrame(draw); return; }   // 30 pe secundă, ca o cameră: mai des ar lua placa video apelului de alături
+    clock += (now - last) * ($('slow').checked ? 0.25 : 1);
+    last = now;
+    let ms = frozen ? frozen.ms : clock - since;
+    const total = state === 'vanishing' ? SKINS[skin].outMs : SKINS[skin].inMs;
+    if (!frozen && (state === 'vanishing' || state === 'returning') && ms >= total) {
+      state = state === 'vanishing' ? 'absent' : 'present';
+      since = clock;
+      ms = 0;
+    }
+    if (!frozen && $('loop').checked && (state === 'present' || state === 'absent') && clock - since > 900) toggle();
+    // o clipă înghețată cu omul în mișcare are nevoie de tot ce a fost până la ea: ciorile zboară din locul în care au scăpat
+    if (frozen && $('move').checked) for (let t = 0; t < ms; t += 40) { moveTo(t / 1000); compose(t).close(); }
+    if ($('move').checked) moveTo((frozen ? ms : clock) / 1000);
+    const bitmap = compose(ms);
+    if (layer === 2) { out.fillStyle = '#1d7a3a'; out.fillRect(0, 0, W, H); }
+    out.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    $('go').textContent = state === 'absent' ? 'Return' : 'Vanish';
+    $('info').textContent = `${state} ${Math.round(ms)} ms`;
+    if (!frozen || !$('move').checked) requestAnimationFrame(draw);
+  }
+  function compose(ms) {
+    const params = effectParams(state, ms, skin);
+    Object.assign(params, { skin, face, drift: pin && driftOf(pin, now()), center, bbox, charge: 0, tip: null, time: clock / 1000, debug: null, layer,
+      facing: state === 'returning' ? -1 : 1 });
+    renderer.setFrame(frame);
+    return renderer.compose(params);
+  }
+  requestAnimationFrame(draw);
+} catch (err) {
+  $('err').textContent = String(err && err.stack || err);
+}
+</script>
+</body>
+</html>

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createGestureDetector } from '../../extension/src/core/gesture.js';
+import { SKINS } from '../../extension/src/skins.js';
 import { makeHand, makeFace, facePoint, simulate, triggerTimes } from './fixtures.mjs';
 
 const FACE = { x: 0.5, y: 0.55, eyeDist: 0.1, tilt: 0, aspect: 16 / 9 };
@@ -212,4 +213,30 @@ test('reglajul spune care condiție a gestului lipsește', async () => {
   assert.equal(chin.inZone, false);
   assert.equal(chin.tipsTogether, true);
   assert.equal(diagnose({ aspect: FACE.aspect, hands: [], face: null }).face, false);
+});
+
+// ---- semnul skin-ului cu ciori: degetul ridicat drept, în fața pieptului ----
+
+const SEAL = SKINS.crows.gesture;
+const CHEST = -3.4;
+function holdSeal(along, up, handOpts, options = SEAL) {
+  const detector = createGestureDetector(options);
+  return simulate(detector, () => ({ hands: [handAt(FACE, along, up, handOpts)], face: makeFace(FACE) }),
+    { durationMs: 600, aspect: FACE.aspect });
+}
+
+test('semnul ciorilor: un deget ridicat la piept declanșează, cu sau fără mijlociul lipit', () => {
+  assert.equal(triggerTimes(holdSeal(0, CHEST, { fingers: { middle: false } })).length, 1);
+  assert.equal(triggerTimes(holdSeal(0, CHEST, {})).length, 1);
+});
+
+test('semnul ciorilor nu pornește la frunte, cu degetul culcat sau cu palma deschisă', () => {
+  assert.equal(triggerTimes(holdSeal(0, FOREHEAD, { fingers: { middle: false } })).length, 0);
+  assert.equal(triggerTimes(holdSeal(0, CHEST, { fingers: { middle: false }, rotation: 90 })).length, 0);
+  assert.equal(triggerTimes(holdSeal(0, CHEST, { fingers: { ring: true, pinky: true } })).length, 0);
+});
+
+test('fiecare skin cu semnul lui: degetul sub bărbie nu pornește fulgerul', () => {
+  assert.equal(triggerTimes(holdSeal(0, CHEST, { fingers: { middle: false } }, SKINS.flash.gesture)).length, 0);
+  assert.equal(triggerTimes(holdSeal(0, CHEST, {}, SKINS.flash.gesture)).length, 0);
 });

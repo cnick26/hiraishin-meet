@@ -1,4 +1,5 @@
-// Detectorul gestului „două degete lipite la frunte”.
+// Detectorul gestului: o formă a mâinii ținută într-o zonă legată de față. Implicit, „două degete
+// lipite la frunte”; cu alte opțiuni (vezi skins.js), „degetul ridicat drept sub bărbie”.
 // Logică pură: primește punctele MediaPipe și decide. Fără DOM, fără API-uri de Node.
 //
 // Toate distanțele se măsoară în spațiul pixelilor proporțional: x * aspect, y neschimbat.
@@ -13,9 +14,12 @@ export const DEFAULTS = Object.freeze({
   foreheadUp: 0.9, // centrul zonei frunții, în distanțe-între-ochi deasupra mijlocului ochilor
   foreheadHalfWidth: 1.3, // semiaxa zonei pe direcția ochilor, în distanțe-între-ochi
   foreheadHalfHeight: 0.8, // semiaxa zonei pe direcția „sus”, în distanțe-între-ochi
+  middleOptional: false, // true: mijlociul poate fi și strâns (semnul cu un singur deget ridicat)
+  uprightMin: null, // dacă e număr: arătătorul trebuie să arate în sus față de față (cosinusul unghiului, cel puțin atât)
 });
 
 const WRIST = 0;
+const INDEX_MCP = 5;
 const INDEX_PIP = 6;
 const INDEX_TIP = 8;
 const MIDDLE_MCP = 9;
@@ -32,25 +36,35 @@ const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const clamp01 = (v) => Math.min(1, Math.max(0, v));
 
 // Dacă mâna face gestul, întoarce mijlocul vârfurilor 8 și 12 (în pixeli proporționali); altfel null.
-function handTipsCenter(hand, aspect, o) {
+function handTipsCenter(hand, aspect, o, zone) {
   if (!Array.isArray(hand) || hand.length < HAND_POINTS) return null;
   const p = (i) => toPx(hand[i], aspect);
   const wrist = p(WRIST);
   const extended = (tip, pip) => dist(wrist, p(tip)) > o.extendedRatio * dist(wrist, p(pip));
   const curled = (tip, pip) => dist(wrist, p(tip)) < o.curledRatio * dist(wrist, p(pip));
 
-  if (!extended(INDEX_TIP, INDEX_PIP) || !extended(MIDDLE_TIP, MIDDLE_PIP)) return null;
+  if (!extended(INDEX_TIP, INDEX_PIP)) return null;
   if (!curled(RING_TIP, RING_PIP) || !curled(PINKY_TIP, PINKY_PIP)) return null;
+  const tipIndex = p(INDEX_TIP);
+  if (typeof o.uprightMin === 'number') {
+    const base = p(INDEX_MCP);
+    const len = dist(tipIndex, base);
+    if (!zone || !(len > 0)) return null;
+    if (((tipIndex.x - base.x) * zone.sx + (tipIndex.y - base.y) * zone.sy) / len < o.uprightMin) return null;
+  }
+  // mijlociul strâns: semnul cu un singur deget, unde e îngăduit
+  if (o.middleOptional && curled(MIDDLE_TIP, MIDDLE_PIP)) return tipIndex;
+  if (!extended(MIDDLE_TIP, MIDDLE_PIP)) return null;
 
   const palm = dist(wrist, p(MIDDLE_MCP));
-  const tipIndex = p(INDEX_TIP);
   const tipMiddle = p(MIDDLE_TIP);
   if (!(dist(tipIndex, tipMiddle) < o.tipsTogetherRatio * palm)) return null;
 
   return { x: (tipIndex.x + tipMiddle.x) / 2, y: (tipIndex.y + tipMiddle.y) / 2 };
 }
 
-// Elipsa frunții, orientată după linia ochilor; „sus” merge dinspre gură spre ochi.
+// Elipsa zonei gestului (implicit fruntea), orientată după linia ochilor; „sus” merge dinspre gură spre ochi.
+// Cu foreheadUp negativ, zona e sub ochi (bărbia).
 export function foreheadZone(face, aspect, o = DEFAULTS) {
   if (!face || !face.rightEye || !face.leftEye || !face.mouth) return null;
   const right = toPx(face.rightEye, aspect);
@@ -104,9 +118,11 @@ export function diagnose(frame, options = {}) {
     const ring = ratio(RING_TIP, RING_PIP);
     const pinky = ratio(PINKY_TIP, PINKY_PIP);
     const tips = dist(p(INDEX_TIP), p(MIDDLE_TIP)) / (dist(wrist, p(MIDDLE_MCP)) || 1e-9);
+    const made = handTipsCenter(hand, frame.aspect, o, zone);
     const a = p(INDEX_TIP);
-    const b = p(MIDDLE_TIP);
+    const b = made || p(MIDDLE_TIP);
     hands.push({
+      pose: !!made,
       indexExtended: index > o.extendedRatio,
       middleExtended: middle > o.extendedRatio,
       ringCurled: ring < o.curledRatio,
@@ -136,7 +152,7 @@ export function createGestureDetector(options = {}) {
     const zone = foreheadZone(frame.face, frame.aspect, o);
     if (!zone || !Array.isArray(frame.hands)) return null;
     for (const hand of frame.hands) {
-      const tips = handTipsCenter(hand, frame.aspect, o);
+      const tips = handTipsCenter(hand, frame.aspect, o, zone);
       // întoarce vârfurile în coordonate normalizate, ca la intrare
       if (tips && inZone(zone, tips)) return { x: tips.x / frame.aspect, y: tips.y };
     }

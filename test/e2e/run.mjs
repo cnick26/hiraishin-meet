@@ -7,6 +7,7 @@
 //   --video=<fișier .mjpeg sau .y4m>         imaginea camerei false (altfel, modelul de test al Chromium)
 //   --shots=<folder>                         unde salvează cadrele (implicit test/e2e/.tmp/cadre)
 //   --marime=<lățime>x<înălțime>             mărimea cerută camerei pe pagina locală (implicit 1280x720)
+//   --skin=<flash|crows>                     skin-ul efectului (implicit flash)
 //   --other-sites                            pornește și comutatorul pentru alte site-uri (Zoom, Teams) și nu cere ca pagina să fie Meet
 //   --chrome                                 în Google Chrome instalat, nu în Chromium-ul Playwright
 //   --headed                                 cu fereastră
@@ -16,6 +17,7 @@
 // Nu pornește camera reală și nu folosește profilul tău de Chrome.
 
 import { chromium } from 'playwright';
+import { SKINS } from '../../extension/src/skins.js';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,6 +37,9 @@ const targetUrl = opt('url') || LOCAL_URL;
 const isLocal = targetUrl === LOCAL_URL;
 const video = opt('video') ? path.resolve(opt('video')) : null;
 const shotsDir = path.resolve(opt('shots') || path.join(tmpDir, 'cadre'));
+const skin = opt('skin') || 'flash';
+// cât ține o tranziție la skin-ul ales (skins.js): proba așteaptă după ea, nu după cele 700 ms ale fulgerului
+const TRANSITION_MS = Math.max(SKINS[skin].outMs, SKINS[skin].inMs);
 const headed = args.includes('--headed');
 const useChrome = args.includes('--chrome');
 const otherSites = args.includes('--other-sites');
@@ -173,6 +178,7 @@ const HELPERS = `(() => {
     forget(keep) { for (const k of Object.keys(P.named || {})) if (k !== keep) delete P.named[k]; },
     // nota extensiei de pe pagină (felul ei; textul e într-un loc închis paginii)
     note() { const el = document.querySelector('[data-ddc-nota]'); return el ? el.getAttribute('data-ddc-nota') : ''; },
+    notes: [],   // toate notele arătate de la încărcarea paginii, în ordine
     stop() { if (P.stream) for (const t of P.stream.getTracks()) t.stop(); },
     // clonează fluxul ca întreg, oprește originalul și arată clona
     async swapToClone() {
@@ -195,6 +201,9 @@ const HELPERS = `(() => {
     },
   };
   window.__proba = P;
+  const remember = () => { const kind = P.note(); if (kind && kind !== P.notes.at(-1)) P.notes.push(kind); };
+  remember();
+  new MutationObserver(remember).observe(document.documentElement, { subtree: true, childList: true, attributeFilter: ['data-ddc-nota'] });
 })()`;
 
 // mărimea cerută camerei de pagina locală (camera falsă dă cel mult mărimea videoului de probă)
@@ -280,7 +289,7 @@ async function main() {
     const sendCmd = (name) => storageSet({ cmd: { name, id: Date.now(), tab: pageTab } });
     // pe Zoom și Teams comutatorul se bifează abia după ce pagina s-a încărcat, cum face un om
     // care îl pornește cu apelul deschis: trebuie să prindă fără reîncărcarea paginii
-    await storageSet({ enabled: true, otherSites: false, debug: false });
+    await storageSet({ enabled: true, otherSites: false, debug: false, skin });
     const manifest = await control.evaluate(() => chrome.runtime.getManifest());
     check('extensia s-a încărcat', manifest.name === 'Hiraishin Meet', `„${manifest.name}” ${manifest.version}`);
     control.on('console', (m) => { if (m.type() === 'error') consoleIssues.push(`[fereastra extensiei] ${m.text()}`); });
@@ -445,7 +454,8 @@ async function main() {
       await sendCmd('relearn');
       await sleep(3600);
       status = await readStatus();
-      const asked = await page.evaluate(() => window.__proba.note());
+      // nota nepoftită vine cel mult o dată la două minute: dacă videoul a pornit cu omul în cadru, a apărut deja
+      const asked = await page.evaluate(() => window.__proba.note() || (window.__proba.notes.includes('need') ? 'need' : ''));
       check('cu imaginea camerei goale uitată și omul în cadru, pagina arată nota care îi cere să iasă', status.photo === 'none' && asked === 'need',
         `imaginea camerei goale: ${status.photo}; nota: ${asked || 'niciuna'}`);
       await sendCmd('toggle');
@@ -500,16 +510,24 @@ async function main() {
     const out = [];
     const tOut = Date.now();
     let shot = 0;
-    while (Date.now() - tOut < 1100) {
+    while (Date.now() - tOut < TRANSITION_MS + 400) {
       const s = await page.evaluate(() => window.__proba.stats());
       out.push({ ms: Date.now() - tOut, luma: s.luma, yellow: s.yellow });
-      if (shot < 28) await saveShot(page, `02-dispare-${String(shot++).padStart(2, '0')}-${String(Date.now() - tOut).padStart(4, '0')}ms`);
+      if (Date.now() - tOut >= shot * TRANSITION_MS / 28) await saveShot(page, `02-dispare-${String(shot++).padStart(2, '0')}-${String(Date.now() - tOut).padStart(4, '0')}ms`);
     }
     const peakLuma = Math.max(...out.map((s) => s.luma));
     const peakYellow = Math.max(...out.map((s) => s.yellow));
     result.vanish = { idleLuma: idleStats.luma, peakLuma, idleYellow: idleStats.yellow, peakYellow, samples: out.length };
-    checkHidden('la dispariție se vede fulgerul', peakLuma > idleStats.luma + 8 || peakYellow > idleStats.yellow + 0.01,
-      `luminozitate ${idleStats.luma.toFixed(1)} → vârf ${peakLuma.toFixed(1)}; galben aprins ${(idleStats.yellow * 100).toFixed(2)}% → ${(peakYellow * 100).toFixed(2)}%`);
+    if (skin === 'crows') {
+      // ciorile nu luminează imaginea: stolul o întunecă
+      const lowLuma = Math.min(...out.map((s) => s.luma));
+      result.vanish.lowLuma = lowLuma;
+      checkHidden('la dispariție se văd ciorile', lowLuma < idleStats.luma - 3,
+        `luminozitate ${idleStats.luma.toFixed(1)} → minim ${lowLuma.toFixed(1)}`);
+    } else {
+      checkHidden('la dispariție se vede fulgerul', peakLuma > idleStats.luma + 8 || peakYellow > idleStats.yellow + 0.01,
+        `luminozitate ${idleStats.luma.toFixed(1)} → vârf ${peakLuma.toFixed(1)}; galben aprins ${(idleStats.yellow * 100).toFixed(2)}% → ${(peakYellow * 100).toFixed(2)}%`);
+    }
 
     await sleep(1200);
     status = await readStatus();
@@ -550,10 +568,10 @@ async function main() {
     const tIn = Date.now();
     shot = 0;
     const back = [];
-    while (Date.now() - tIn < 1100) {
+    while (Date.now() - tIn < TRANSITION_MS + 400) {
       const s = await page.evaluate(() => window.__proba.stats());
       back.push(s.luma);
-      if (shot < 28) await saveShot(page, `04-revine-${String(shot++).padStart(2, '0')}-${String(Date.now() - tIn).padStart(4, '0')}ms`);
+      if (Date.now() - tIn >= shot * TRANSITION_MS / 28) await saveShot(page, `04-revine-${String(shot++).padStart(2, '0')}-${String(Date.now() - tIn).padStart(4, '0')}ms`);
     }
     await sleep(1200);
     status = await readStatus();
@@ -625,7 +643,7 @@ async function main() {
     }
     const before = sr ? sr.state : 'fără stare';
     await sendCmd('toggle');
-    await sleep(1800);
+    await sleep(TRANSITION_MS + 1100); // tranziția și încă o scriere a stării (una pe secundă)
     const hiddenState = (await readStatus())?.state;
     await page.evaluate(() => window.__proba.stop());
     await page.evaluate(() => window.__proba.open({ video: { width: { ideal: 1280 }, height: { ideal: 720 } } }));
@@ -652,7 +670,7 @@ async function main() {
     }
     check('la o nouă pornire a camerei omul e în cadru', st && st.state === 'present', st ? st.state : 'fără stare');
     await sendCmd('toggle');
-    await sleep(1800);
+    await sleep(TRANSITION_MS + 1100); // tranziția și încă o scriere a stării (una pe secundă)
     st = await readStatus();
     await page.evaluate(() => window.__proba.keep());
     const removed = await page.evaluate(() => window.__proba.removeExtensionFrame());
@@ -719,14 +737,14 @@ async function main() {
 
       const keys = await freshOnes();
       check('două file au fiecare starea ei', !!pair && keys.length === 2 && new Set(keys.map((x) => x.tab)).size === 2,
-        `chei ${keys.map((x) => `status:${x.tab}`).join(', ') || 'niciuna'}`);
+        `chei ${keys.map((x) => `status:${x.tab} (${x.state}, fotografie ${x.photo}, ${x.person ? 'om' : 'gol'}, cadru gol văzut: ${emptySeen.has(x.tab) ? 'da' : 'nu'})`).join(', ') || 'niciuna'}`);
 
       let afterFirst = null;
       let afterSecond = null;
       let backFirst = null;
       if (pair) {
         await sendCmd('toggle');
-        await sleep(1500);
+        await sleep(TRANSITION_MS + 800);
         // starea se scrie o dată pe secundă: dacă ultima scriere a prins dispariția la mijloc, mai aștept puțin
         for (let i = 0; i < 8; i++) {
           afterFirst = await statusOf(pageTab);
@@ -738,6 +756,7 @@ async function main() {
         await control.screenshot({ path: path.join(shotsDir, '07-fereastra-extensiei-prima-fila-ascunsa.png') }).catch(() => {});
         // și înapoi, ca prima filă să rămână cum era
         await sendCmd('toggle');
+        await sleep(TRANSITION_MS);
         for (let i = 0; i < 16; i++) {
           backFirst = await statusOf(pageTab);
           if (backFirst && backFirst.state === 'present' && Date.now() - backFirst.t < 2000) break;

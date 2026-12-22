@@ -31,6 +31,8 @@
   const BITMAP_TIMEOUT_MS = 1000; // cât aștept copia unui cadru
   const DEAD_AFTER_TIMEOUTS = 4;  // atâtea răspunsuri pierdute la rând: iframe-ul e socotit mort
   const RELINK_EVERY_MS = 30000;  // cât de des încerc să-l pun la loc
+  const RELINK_REMOVED_MS = 2000; // iframe scos de pagină (Meet își reface pagina la intrarea în apel): cât de des îl pun la loc
+  const REMOVED_FAST = 5;         // după atâtea scoateri la rând, îl pun la loc doar în ritmul rar
   const RELINK_ORPHAN_MS = 1500;  // după o reîncărcare a extensiei: cât aștept până cer iframe-ul nou
   const RELINK_TRIES = 6;         // de câte ori îl mai cer dacă nu se încarcă
   const LOAD_TIMEOUT_MS = 30000;  // cât aștept iframe-ul să-și încarce modelele
@@ -107,7 +109,8 @@
     hidden: false,   // omul e ascuns: un cadru nedesenat nu are voie să iasă brut
     fast: false,     // iframe-ul vede o mână: analiza merge mai des
     timeouts: 0,     // răspunsuri pierdute la rând
-    lastRelink: 0,
+    lastRelink: -Infinity,
+    removals: 0,     // de câte ori ne-a scos pagina iframe-ul
     relinkTimer: 0,
     relinkTries: 0,
     pending: new Map(),
@@ -352,11 +355,28 @@
     if (++link.timeouts < DEAD_AFTER_TIMEOUTS) return;
     note('iframe-ul nu mai răspunde');
     failLink();
+    if (link.livePipelines === 0) return;
     const now = performance.now();
-    if (link.livePipelines > 0 && now - link.lastRelink > RELINK_EVERY_MS) {
+    const wait = RELINK_EVERY_MS - (now - link.lastRelink);
+    if (wait <= 0) {
       link.lastRelink = now;
       ensureLink();
+    } else {
+      // de curând l-am mai cerut o dată: încerc iar când trece pauza, nu niciodată
+      relinkLater(wait);
     }
+  }
+
+  // Pagina ne-a scos iframe-ul cât camera merge: îl pun la loc fără să mai aștept răspunsuri pierdute.
+  // Cu omul ascuns nu mă grăbesc: rămâne ultima imagine desenată, pe drumul din linkTimedOut.
+  function checkRemoved() {
+    if (link.hidden || !link.iframe || link.iframe.isConnected) return;
+    if (link.state !== 'ready' && link.state !== 'loading') return;
+    const now = performance.now();
+    if (now - link.lastRelink < (link.removals < REMOVED_FAST ? RELINK_REMOVED_MS : RELINK_EVERY_MS)) return;
+    link.removals++;
+    link.lastRelink = now;
+    ensureLink();
   }
 
   function tellFrame(type) {
@@ -596,7 +616,14 @@
       }
     });
 
-    async function write(frame) {
+    // Cadrele ies unul câte unul, în ordinea în care au fost date, chiar dacă cine le dă nu așteaptă după ele.
+    let writing = Promise.resolve();
+    function write(frame) {
+      writing = writing.then(() => put(frame));
+      return writing;
+    }
+
+    async function put(frame) {
       try {
         if (isMeet) noteCameraFrame(frame);
         await writer.write(frame);
@@ -620,6 +647,7 @@
         } catch { break; }
         if (stopped) { try { frame.close(); } catch {} break; }
 
+        checkRemoved();
         const linked = link.state === 'ready' && link.enabled;
         const hiding = link.hidden && link.enabled;
         try {
@@ -640,7 +668,10 @@
               lastOut = null;
               try { lastOut = out.clone(); } catch {}
               failingSince = 0;
-              await write(out);
+              // Pagina ia un cadru mare în vreo 15 ms: cât îl ia, următorul se desenează deja. Mai mult de unul nu
+              // așteaptă, ca imaginea să nu rămână în urmă.
+              await writing;
+              write(out);
               continue;
             }
 

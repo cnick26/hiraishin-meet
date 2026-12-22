@@ -179,6 +179,41 @@ button.secondary:hover:not(:disabled) { border-color: var(--muted); }
 button:disabled { opacity: 0.42; cursor: default; }
 button:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
 
+.skins {
+  display: flex;
+  gap: 8px;
+  margin: 0 0 10px;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.skins legend {
+  padding: 0;
+  margin-bottom: 5px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--muted);
+}
+.skin {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.skin:hover { border-color: var(--muted); }
+.skin input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+.skin svg { width: 18px; height: 18px; flex: none; fill: currentColor; }
+.skin .glyph-flash { fill: var(--accent); }
+.skin:has(input:checked) { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); font-weight: 600; }
+.skin:has(input:focus-visible) { outline: 2px solid var(--fg); outline-offset: 2px; }
+
 .hint {
   padding: 8px 10px;
   border-radius: 8px;

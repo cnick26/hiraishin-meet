@@ -33,8 +33,22 @@
     <button id="relearn" type="button" class="secondary">Retake room</button>
   </section>
 
+  <fieldset class="skins">
+    <legend>Skin</legend>
+    <label class="skin">
+      <input type="radio" name="skin" id="skin-flash" value="flash">
+      <svg viewBox="0 0 24 24" aria-hidden="true" class="glyph-flash"><path d="M13.5 2 5 13.5h5.5L9 22l9-12h-5.8z"/></svg>
+      <span>Golden flash</span>
+    </label>
+    <label class="skin">
+      <input type="radio" name="skin" id="skin-crows" value="crows">
+      <svg viewBox="0 0 24 24" aria-hidden="true" class="glyph-crows"><path d="M1.5 7.5c4-.8 7.2.6 9 4l1.5-1.3 1.5 1.3c1.800-3.400 5-4.800 9-4-2.300 1-3 2.300-3.300 4.200-1.500-.4-2.700.1-3.600 1.500-1 .1-1.700.700-2.100 1.700L12 18.500l-1.500-3.600c-.4-1-1.100-1.600-2.100-1.700-.9-1.400-2.100-1.900-3.600-1.500C4.500 9.800 3.800 8.500 1.500 7.500z"/></svg>
+      <span>Itachi crows</span>
+    </label>
+  </fieldset>
+
   <section class="hint">
-    <p><strong>Gesture:</strong> hold index + middle fingers together at your forehead for 0.5s. Repeat to return.</p>
+    <p><strong>Gesture:</strong> <span id="gesture-hint">hold index + middle fingers together at your forehead for 0.5s. Repeat to return.</span></p>
     <p class="small shortcut-row" id="shortcut"></p>
   </section>
 
@@ -46,7 +60,7 @@
     </label>
     <label class="row">
       <input type="checkbox" id="debug">
-      <span>Show hand landmarks &amp; forehead zone <em>(visible to others)</em></span>
+      <span>Show hand landmarks &amp; gesture zone <em>(visible to others)</em></span>
     </label>
     <p class="small">After toggling advanced options, reload your call tab (on Meet, toggling the camera off/on also works).</p>
   </details>

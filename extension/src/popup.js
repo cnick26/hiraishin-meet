@@ -1,6 +1,8 @@
 // Extension popup: master toggle, manual controls, and per-tab live status read from
 // chrome.storage.local (`status:<tabId>` written once per second by frame.js).
 
+import { SKINS, skinId } from './skins.js';
+
 const $ = (id) => document.getElementById(id);
 const FRESH_MS = 3500;
 
@@ -36,10 +38,12 @@ async function refresh() {
 
 async function load() {
   tabId = await findTab();
-  const cfg = await chrome.storage.local.get(['enabled', 'otherSites', 'debug']);
+  const cfg = await chrome.storage.local.get(['enabled', 'otherSites', 'debug', 'skin']);
   $('enabled').checked = cfg.enabled !== false;
   $('otherSites').checked = cfg.otherSites === true;
   $('debug').checked = cfg.debug === true;
+  $(`skin-${skinId(cfg.skin)}`).checked = true;
+  $('gesture-hint').textContent = SKINS[skinId(cfg.skin)].gestureHint;
   await refresh();
 
   try {
@@ -122,13 +126,13 @@ function render(status, enabled, otherFresh) {
 }
 
 function describe(diag) {
-  if (!diag.face) return 'Debug: no face detected (cannot locate forehead).';
+  if (!diag.face) return 'Debug: no face detected (cannot locate the gesture zone).';
   if (!diag.hands.length) return 'Debug: no hand detected.';
   const mark = (ok) => (ok ? 'OK' : 'NO');
   return diag.hands.map((h, i) => `Hand ${i + 1}: index ${mark(h.indexExtended)} (${h.index}), `
     + `middle ${mark(h.middleExtended)} (${h.middle}), ring ${mark(h.ringCurled)} (${h.ring}), `
     + `pinky ${mark(h.pinkyCurled)} (${h.pinky}), tips ${mark(h.tipsTogether)} (${h.tips}), `
-    + `forehead ${mark(h.inZone)}.`).join(' ');
+    + `zone ${mark(h.inZone)}, gesture ${mark(h.pose && h.inZone)}.`).join(' ');
 }
 
 function bindToggle(id, key) {
@@ -138,6 +142,13 @@ function bindToggle(id, key) {
 bindToggle('enabled', 'enabled');
 bindToggle('otherSites', 'otherSites');
 bindToggle('debug', 'debug');
+
+for (const input of document.querySelectorAll('input[name="skin"]')) {
+  input.addEventListener('change', () => {
+    chrome.storage.local.set({ skin: input.value });
+    $('gesture-hint').textContent = SKINS[skinId(input.value)].gestureHint;
+  });
+}
 
 function sendCommand(name) {
   if (tabId === null) return;

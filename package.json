@@ -1,6 +1,6 @@
 {
   "name": "hiraishin-meet",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Chrome extension: two fingers to your forehead to vanish from your webcam in a flash during browser video calls. 100% local.",
   "type": "module",
