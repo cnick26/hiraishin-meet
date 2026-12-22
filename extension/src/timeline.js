@@ -21,6 +21,9 @@ const REST_PRESENT = Object.freeze({
   // doar pentru skin-ul cu ciori: cât de neagră e silueta, cât s-au înnegrit ochii și gura, cât s-a
   // deschis gura, cât s-au căscat ochii, ceasul ruperii, stolul
   ink: 0, melt: 0, push: 0, gape: [0, 0], dissolve: 0, flockTime: 0, flock: 0,
+  // doar pentru Kamui (kamui.js): 1 = desenează el; ceasul lui (0 = omul întreg, 1 = a intrat tot), vântul, cât s-a
+  // trecut de la peretele din cameră la fotografia lui
+  warp: 0, clock: 0, wind: 0, wall: 0,
 });
 const REST_ABSENT = Object.freeze({ ...REST_PRESENT, plateMix: 1, personOpacity: 0 });
 
@@ -89,9 +92,27 @@ function crowsIn(t) {
   return { ...crowsOut(outMs * (1 - ramp(t, 0, inMs))), dissolve: t < 0.95 * inMs ? ramp(t, 0, inMs) : 0 };
 }
 
+// Kamui: ochiul trage întâi vântul, apoi hainele în fâșii, cu tot cu cap (kamui.js). Întoarcerea e același film dat
+// înapoi, puțin mai repede.
+function kamuiAt(t, total) {
+  const clock = ramp(t, 0, total);
+  return {
+    ...REST_PRESENT,
+    plateMix: t > 0 ? 1 : 0,
+    personOpacity: t < 0.98 * total ? 1 : 0,
+    warp: t > 0 && t < total ? 1 : 0,
+    clock,
+    wind: smooth(clock, 0, 0.32) * (1 - smooth(clock, 0.88, 1)),
+    wall: smooth(clock, 0, 0.08),
+  };
+}
+const kamuiOut = (t) => kamuiAt(t, SKINS.kamui.outMs);
+const kamuiIn = (t) => kamuiAt(SKINS.kamui.outMs * (1 - ramp(t, 0, SKINS.kamui.inMs)), SKINS.kamui.outMs);
+
 const TRANSITIONS = {
   flash: { out: vanishing, in: returning },
   crows: { out: crowsOut, in: crowsIn },
+  kamui: { out: kamuiOut, in: kamuiIn },
 };
 
 /**

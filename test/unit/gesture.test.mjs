@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createGestureDetector } from '../../extension/src/core/gesture.js';
 import { SKINS } from '../../extension/src/skins.js';
+import { RIGHT, freeEye } from '../../extension/src/kamui.js';
 import { makeHand, makeFace, facePoint, simulate, triggerTimes } from './fixtures.mjs';
 
 const FACE = { x: 0.5, y: 0.55, eyeDist: 0.1, tilt: 0, aspect: 16 / 9 };
@@ -239,4 +240,28 @@ test('semnul ciorilor nu pornește la frunte, cu degetul culcat sau cu palma des
 test('fiecare skin cu semnul lui: degetul sub bărbie nu pornește fulgerul', () => {
   assert.equal(triggerTimes(holdSeal(0, CHEST, { fingers: { middle: false } }, SKINS.flash.gesture)).length, 0);
   assert.equal(triggerTimes(holdSeal(0, CHEST, {}, SKINS.flash.gesture)).length, 0);
+});
+
+// ---- semnul lui Kamui: două degete lipite, la ochi ----
+
+test('semnul lui Kamui: două degete la oricare ochi declanșează, la frunte, la bărbie sau cu un singur deget nu', () => {
+  const at = (along, up, handOpts) => triggerTimes(holdSeal(along, up, handOpts, SKINS.kamui.gesture)).length;
+  assert.equal(at(0.9, 0), 1);
+  assert.equal(at(-0.9, 0), 1);
+  assert.equal(at(0, FOREHEAD), 0);
+  assert.equal(at(0, -1.6), 0);
+  assert.equal(at(0.9, 0, { fingers: { middle: false } }), 0);
+  assert.equal(at(0.9, 0, { fingers: { ring: true, pinky: true } }), 0);
+});
+
+test('la Kamui trage ochiul liber, nu cel la care sunt duse degetele, cu oricare mână și cu capul înclinat', () => {
+  for (const tilt of [-25, 0, 25]) for (const mirror of [false, true]) for (const [along, side] of [[-0.9, -RIGHT], [-0.5, -RIGHT], [0.5, RIGHT], [0.9, RIGHT]]) {
+    const spec = { ...FACE, tilt }, face = makeFace(spec);
+    const hit = simulate(createGestureDetector(SKINS.kamui.gesture), () => ({ hands: [handAt(spec, along, 0, { mirror })], face }),
+      { durationMs: 600, aspect: FACE.aspect }).find((r) => r.triggered);
+    assert.ok(hit, `semnul la ${along} (înclinare ${tilt}) nu pornește`);
+    assert.equal(freeEye(face, hit.tip, FACE.aspect), side, `degetele la ${along}, înclinare ${tilt}`);
+  }
+  assert.equal(freeEye(null, { x: 0.6, y: 0.3 }, FACE.aspect), RIGHT);
+  assert.equal(freeEye(makeFace(FACE), null, FACE.aspect), RIGHT);
 });

@@ -7,7 +7,7 @@
 //   --video=<fișier .mjpeg sau .y4m>         imaginea camerei false (altfel, modelul de test al Chromium)
 //   --shots=<folder>                         unde salvează cadrele (implicit test/e2e/.tmp/cadre)
 //   --marime=<lățime>x<înălțime>             mărimea cerută camerei pe pagina locală (implicit 1280x720)
-//   --skin=<flash|crows>                     skin-ul efectului (implicit flash)
+//   --skin=<flash|crows|kamui>               skin-ul efectului (implicit flash)
 //   --other-sites                            pornește și comutatorul pentru alte site-uri (Zoom, Teams) și nu cere ca pagina să fie Meet
 //   --chrome                                 în Google Chrome instalat, nu în Chromium-ul Playwright
 //   --headed                                 cu fereastră
@@ -524,6 +524,13 @@ async function main() {
       result.vanish.lowLuma = lowLuma;
       checkHidden('la dispariție se văd ciorile', lowLuma < idleStats.luma - 3,
         `luminozitate ${idleStats.luma.toFixed(1)} → minim ${lowLuma.toFixed(1)}`);
+    } else if (skin === 'kamui') {
+      // omul nu se stinge deodată: între imaginea cu el și camera goală sunt multe cadre pe jumătate
+      const from = idleStats.luma, to = out.at(-1).luma;
+      const between = out.filter((s) => (s.luma - from) / (to - from) > 0.1 && (s.luma - from) / (to - from) < 0.9).length;
+      result.vanish.between = between;
+      checkHidden('la dispariție omul se scurge treptat', Math.abs(to - from) > 2 && between >= 4,
+        `luminozitate ${from.toFixed(1)} → ${to.toFixed(1)}, ${between} cadre între ele din ${out.length}`);
     } else {
       checkHidden('la dispariție se vede fulgerul', peakLuma > idleStats.luma + 8 || peakYellow > idleStats.yellow + 0.01,
         `luminozitate ${idleStats.luma.toFixed(1)} → vârf ${peakLuma.toFixed(1)}; galben aprins ${(idleStats.yellow * 100).toFixed(2)}% → ${(peakYellow * 100).toFixed(2)}%`);

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { effectParams, EFFECT_MS } from '../../extension/src/timeline.js';
 import { DEFAULT_SKIN, SKINS, skinId } from '../../extension/src/skins.js';
 import { CROWS, FLOATS, drawTear, driftOf, faceFrame, makeFlock, steadyFace, torsoOf } from '../../extension/src/crows.js';
+import { RIGHT, eyeOf, pullOf } from '../../extension/src/kamui.js';
 import { pose } from '../../extension/src/crow3d.js';
 
 const UNIT = ['plateMix', 'personOpacity', 'squeeze', 'tint', 'flash', 'beam', 'ringIntensity', 'sparkTime', 'sparkIntensity'];
@@ -86,11 +87,11 @@ test('fiecare skin: valori în [0, 1], capete lipite de stările de repaus, fund
     for (const [state, total] of [['vanishing', outMs], ['returning', inMs]]) {
       for (let t = -20; t <= total + 50; t += 5) {
         const p = effectParams(state, t, skin);
-        for (const k of [...UNIT, 'ink', 'melt', 'dissolve', 'flockTime', 'flock']) assert.ok(p[k] >= 0 && p[k] <= 1, `${skin} ${state} ${k} la ${t} ms = ${p[k]}`);
+        for (const k of [...UNIT, 'ink', 'melt', 'dissolve', 'flockTime', 'flock', 'warp', 'clock', 'wind', 'wall']) assert.ok(p[k] >= 0 && p[k] <= 1, `${skin} ${state} ${k} la ${t} ms = ${p[k]}`);
         if (p.personOpacity < 1 || p.squeeze > 0 || p.dissolve > 0 || p.melt > 0) assert.equal(p.plateMix, 1, `${skin} ${state} la ${t} ms`);
       }
     }
-    const shown = ['plateMix', 'personOpacity', 'flash', 'beam', 'ringIntensity', 'flock'];
+    const shown = ['plateMix', 'personOpacity', 'flash', 'beam', 'ringIntensity', 'flock', 'warp'];
     sameAs(effectParams('vanishing', outMs, skin), effectParams('absent', 0, skin), shown, `${skin} dispariție`);
     sameAs(effectParams('returning', 0, skin), effectParams('absent', 0, skin), shown, `${skin} pornirea revenirii`);
     sameAs(effectParams('returning', inMs, skin), effectParams('present', 0, skin), [...shown, 'tint', 'ink', 'melt', 'dissolve', 'squeeze'], `${skin} revenire`);
@@ -100,6 +101,43 @@ test('fiecare skin: valori în [0, 1], capete lipite de stările de repaus, fund
 test('un skin necunoscut cade pe cel implicit', () => {
   for (const bad of [undefined, null, 'toString', 'altceva', 3]) assert.equal(skinId(bad), DEFAULT_SKIN);
   assert.equal(skinId('crows'), 'crows');
+});
+
+test('Kamui: ochiul trage tot la plecare, iar întoarcerea e același film dat înapoi, fără salturi', () => {
+  const { outMs, inMs } = SKINS.kamui;
+  for (const [state, total, way] of [['vanishing', outMs, 1], ['returning', inMs, -1]]) {
+    let was = null;
+    for (let t = 1; t < total; t += 5) {
+      const p = effectParams(state, t, 'kamui');
+      assert.equal(p.warp, 1, `${state}: nu desenează Kamui la ${t} ms`);
+      if (was) {
+        assert.ok(way * (p.clock - was.clock) > 0, `${state}: ceasul stă sau merge înapoi la ${t} ms`);
+        for (const k of ['clock', 'wind', 'wall']) assert.ok(Math.abs(p[k] - was[k]) < 0.05, `${state}: ${k} sare la ${t} ms`);
+      }
+      if (p.personOpacity === 0) assert.ok(p.clock > 0.95, `${state}: omul lipsește la ${t} ms, deși n-a intrat tot`);
+      was = p;
+    }
+  }
+  for (const part of [0.1, 0.4, 0.7, 0.95]) {
+    const out = effectParams('vanishing', part * outMs, 'kamui'), back = effectParams('returning', (1 - part) * inMs, 'kamui');
+    for (const k of ['clock', 'wind', 'wall']) assert.ok(Math.abs(out[k] - back[k]) < 1e-6, `${k} la ${part}`);
+  }
+});
+
+test('Kamui: trage ochiul cerut (fără degete, cel drept al omului), iar trupul întreg încape în ce trage el', () => {
+  const aspect = 16 / 9, bbox = [0.3, 0.1, 0.7, 1];
+  const face = faceFrame({ rightEye: { x: 0.47, y: 0.3 }, leftEye: { x: 0.53, y: 0.32 }, mouth: { x: 0.49, y: 0.42 } }, aspect, bbox);
+  assert.deepEqual(eyeOf(face), eyeOf(face, RIGHT));
+  assert.equal(pullOf(face, bbox, aspect).side, RIGHT);
+  for (const [want, x0, y0] of [[RIGHT, 0.47, 0.3], [-RIGHT, 0.53, 0.32]]) {
+    const { side, axis, half, reach } = pullOf(face, bbox, aspect, want), eye = eyeOf(face, side);
+    assert.ok(Math.hypot(eye[0] - x0 * aspect, eye[1] - y0) < 0.012, `ochiul ${want} e la ${eye}`);
+    assert.ok(Math.abs(axis - Math.PI / 2) < 0.2, `trupul e în jos, nu la ${axis}`);
+    for (const x of [0.3, 0.7]) {
+      assert.ok(reach >= Math.hypot(x * aspect - eye[0], 1 - eye[1]), `ochiul ${want}: colțul de jos ${x} rămâne afară`);
+      assert.ok(Math.abs(Math.atan2(1 - eye[1], x * aspect - eye[0]) - axis) < half, `ochiul ${want}: colțul de jos ${x} nu e în evantai`);
+    }
+  }
 });
 
 test('stolul pleacă din siluetă, iar fără siluetă din dreptunghiul persoanei', () => {

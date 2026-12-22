@@ -15,7 +15,7 @@
 <body>
 <canvas id="view" width="1280" height="720"></canvas>
 <div class="bar">
-  <select id="skin"><option value="crows">Itachi crows</option><option value="flash">Golden flash</option></select>
+  <select id="skin"><option value="crows">Itachi crows</option><option value="flash">Golden flash</option><option value="kamui">Obito Kamui</option></select>
   <button id="go" class="main" type="button">Vanish</button>
   <label><input type="checkbox" id="loop" checked> Loop</label>
   <label><input type="checkbox" id="slow"> Slow (0.25x)</label>
@@ -26,11 +26,13 @@
 <!-- Pagină de probă pentru skin-uri: desenul extensiei (render.js, timeline.js, crows.js) pe o imagine
      fixă, fără cameră și fără modele. Se servește din rădăcina proiectului:
        python3 -m http.server 8791   apoi   http://localhost:8791/test/demo/skins.html
-     ?skin=crows&state=vanishing&ms=600 îngheață un moment al tranziției. Cu „Move” (sau ?move=1) omul se leagănă. Are nevoie de test/assets/. -->
+     ?skin=crows&state=vanishing&ms=600 îngheață un moment al tranziției. Cu „Move” (sau ?move=1) omul se leagănă.
+     La Kamui, ?eye=left trage ochiul stâng al omului. Are nevoie de test/assets/. -->
 <script type="module">
 import { createRenderer } from '../../extension/src/render.js';
 import { effectParams } from '../../extension/src/timeline.js';
 import { makeFlock, drawTear, driftOf, faceFrame, torsoOf } from '../../extension/src/crows.js';
+import { pullOf } from '../../extension/src/kamui.js';
 import { SKINS } from '../../extension/src/skins.js';
 
 const H = Number(new URLSearchParams(location.search).get('h')) || 720, W = Math.round(H * 16 / 9), MW = 256, MH = 144;
@@ -98,6 +100,7 @@ try {
 
   let skin = query.get('skin') || 'crows';
   $('skin').value = skin;
+  const side = query.get('eye') === 'left' ? 1 : -1;
   let state = 'present';
   let since = 0;
   let clock = 0;
@@ -146,7 +149,7 @@ try {
   }
   function compose(ms) {
     const params = effectParams(state, ms, skin);
-    Object.assign(params, { skin, face, drift: pin && driftOf(pin, now()), center, bbox, charge: 0, tip: null, time: clock / 1000, debug: null, layer,
+    Object.assign(params, { skin, face, pull: pullOf(face, bbox, W / H, side), drift: pin && driftOf(pin, now()), center, bbox, charge: 0, tip: null, time: clock / 1000, debug: null, layer,
       facing: state === 'returning' ? -1 : 1 });
     renderer.setFrame(frame);
     return renderer.compose(params);

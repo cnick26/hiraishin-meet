@@ -5,7 +5,7 @@
 <h1 align="center">Hiraishin Meet</h1>
 
 <p align="center">
-  <strong>Make a hand sign and vanish from your webcam during a video call: in a golden flash, or by bursting into a flock of crows.</strong><br>
+  <strong>Make a hand sign and vanish from your webcam during a video call: in a golden flash, by bursting into a flock of crows, or sucked into your own eye.</strong><br>
   100% local in Chrome. Zero servers. Zero network requests.
 </p>
 
@@ -38,6 +38,7 @@ Pick one in the popup (click the extension icon). Each skin has its own effect a
 |---|---|---|
 | **Golden flash** (default) | Collapse into a golden beam and shockwave | Index + middle fingers together at your forehead |
 | **Itachi crows** | Crows push their way out through your mouth, your eyes and your body, each leaving a black hole behind it, then you come apart piece by piece into a flock | Index finger upright (middle finger may join it), in front of your upper chest |
+| **Obito Kamui** | One of your eyes turns into a black hole: it pulls in the wind, then your whole body in torn strips; everything flies back out when you return | Index + middle fingers together, beside one eye; the other eye does the pulling |
 
 The crows skin is slightly creepy on purpose, and draws more than the flash, so it can stutter on slower computers.
 
@@ -45,7 +46,7 @@ Built for **Google Meet** (including compatibility with Meet's background blur a
 
 ### What's new in 0.2.0
 
-- **New skin, Itachi crows**, with its own hand sign, and a skin picker in the popup.
+- **Two new skins, Itachi crows and Obito Kamui**, each with its own hand sign, and a skin picker in the popup.
 - **Lighter while an effect plays:** the hand search pauses until it is over, and frames are scaled down on the GPU.
 - **Smoother empty room:** hands and face are searched on alternate frames while you are hidden.
 
@@ -55,7 +56,7 @@ Built for **Google Meet** (including compatibility with Meet's background blur a
 
 ### Option A: Download Release Zip
 
-1. Download `hiraishin-meet-0.2.0.zip` from the [Releases](../../releases) page and unzip it.
+1. Download the latest `hiraishin-meet` zip from the [Releases](../../releases) page and unzip it.
 2. Open `chrome://extensions` in Google Chrome.
 3. Enable **Developer mode** (top right).
 4. Click **Load unpacked** and select the unzipped `hiraishin-meet` folder.

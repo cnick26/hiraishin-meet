@@ -10,7 +10,7 @@
 //   node test/e2e/dupa-meet.mjs --video=<fișier .mjpeg cu un om>
 //   --chromium        în Chromium-ul Playwright, nu în Google Chrome instalat
 //   --shots=<folder>  unde salvează câte un cadru din dispariție (implicit test/e2e/.tmp/dupa-meet)
-//   --skin=<flash|crows>  skin-ul efectului (implicit flash); la ciori se verifică doar că stolul se vede peste verde
+//   --skin=<flash|crows|kamui>  skin-ul efectului (implicit flash); la celelalte se verifică doar că se văd peste verde
 //   --doar=<variante> doar variantele numite, despărțite prin virgulă
 //
 // Variantele încercate:

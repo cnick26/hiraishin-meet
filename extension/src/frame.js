@@ -16,6 +16,7 @@ import { toLuma, alignCrop, createCropTracker } from './core/crop.js';
 import { frameMotion, isUsableFrame, comparePhoto, createPhotoHealth, createPhotoTaker, fitPhoto } from './core/photo.js';
 import { effectParams, EFFECT_MS } from './timeline.js';
 import { driftOf, drawTear, faceFrame, makeFlock, steadyFace, torsoOf } from './crows.js';
+import { RIGHT, freeEye, pullOf } from './kamui.js';
 import { DEFAULT_SKIN, SKINS, skinId } from './skins.js';
 import { createRenderer } from './render.js';
 
@@ -99,6 +100,7 @@ let lastHands = [];
 let holdConsumed = false;
 let transitionStart = 0;
 let transitionSkin = DEFAULT_SKIN; // skin-ul cu care a pornit tranziția: unul ales pe parcurs așteaptă următoarea
+let transitionSide = RIGHT; // ochiul care trage, la skin-ul Kamui: cel liber, nu cel la care au fost duse degetele
 let errorsInRow = 0;
 let lastDiag = null;
 
@@ -222,7 +224,7 @@ function onStorageChanged(changes, area) {
     const live = performance.now() - lastFrameAt < LIVE_MS;
     if (!config.enabled || !live) return;
     const name = changes.cmd.newValue.name;
-    if (name === 'toggle') trigger(performance.now(), latestView(), true);
+    if (name === 'toggle') trigger(performance.now(), latestView(), { announce: true });
     else if (name === 'relearn') forgetPhoto();
   }
 }
@@ -379,7 +381,7 @@ function trackNotes(now, view, effectState) {
   }
 }
 
-function trigger(now, view, announce = false) {
+function trigger(now, view, { announce = false, side = 0 } = {}) {
   effect.tick(now); // încheie o tranziție care și-a terminat timpul
   if (effect.state === 'present' && !canHide(view, now)) {
     // fără fotografie bună nu se schimbă nimic în imaginea trimisă
@@ -389,6 +391,9 @@ function trigger(now, view, announce = false) {
   if (!effect.trigger(now, SKINS[config.skin])) return;
   transitionStart = now;
   transitionSkin = config.skin;
+  // o comandă n-are degete: la plecare trage ochiul drept, la întoarcere cel prin care a plecat
+  if (side) transitionSide = side;
+  else if (effect.state === 'vanishing') transitionSide = RIGHT;
   // la o comandă (nu la gest) pagina e încă în repaus: îi spun să-mi trimită fiecare cadru de acum
   if (announce) post({ type: 'mode', mode: 'fx', hidden: true });
 }
@@ -554,17 +559,18 @@ function keepRef(view, state, small, now, frameTs) {
   if (refLog.length > REF_KEEP) refLog.shift();
 }
 
-let rehearsed = false;
+const rehearsed = new Set();   // skin-urile repetate
 
-// Primul cadru al efectului cu ciori are cel mai mult de socotit (locul feței, stolul, harta ruperii), iar un cod
-// rulat prima oară merge de câteva ori mai încet: îl rulez o dată înainte, ca efectul să nu pornească sacadat.
+// Primul cadru al unui efect legat de față are cel mai mult de socotit (locul ei, iar la ciori stolul și harta
+// ruperii), iar un cod rulat prima oară merge de câteva ori mai încet: îl rulez o dată înainte, ca efectul să nu
+// pornească sacadat.
 function rehearse() {
-  if (rehearsed || !tasks || config.skin !== 'crows') return;
-  rehearsed = true;
+  if (rehearsed.has(config.skin) || !tasks || !SKINS[config.skin].needsFace) return;
+  rehearsed.add(config.skin);
   try {
     const aspect = 16 / 9, bbox = [0.3, 0.2, 0.7, 1], face = faceFrame(null, aspect, bbox), w = SEG_WIDTH, h = Math.round(SEG_WIDTH / aspect);
     const mask = new Float32Array(w * h).fill(1);
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 4 && config.skin === 'crows'; i++) {
       drawTear({ flock: makeFlock({ mask, w, h, bbox, aspect, face }), bbox, aspect, face, back: i % 2 === 1 });
     }
     closeFace(new OffscreenCanvas(320, 180), face);
@@ -608,7 +614,7 @@ function pickFace(result) {
 function hasLights(p) {
   return p.flash > 0.001 || p.beam > 0.001 || p.ringIntensity > 0.001 || p.sparkIntensity > 0.001 ||
     (p.tip && p.charge > 0.001) || ((p.tint > 0.001 || p.ink > 0.001) && p.personOpacity > 0.001 && p.plateMix > 0.001) ||
-    p.flock > 0;
+    p.flock > 0 || p.warp > 0;
 }
 
 /**
@@ -644,14 +650,15 @@ function process(bitmap, wantOutput, split, frameTs, needRef) {
 
   // silueta, fotografia camerei goale și potrivirea ei
   // cât cadrul pare gol, silueta se caută la fiecare analiză: fotografia se sprijină pe ea
-  // cât zboară ciorile, silueta ajunge la fiecare al doilea cadru: omul nu se decupează după ea, spune doar unde e el
+  // la efectele legate de față (ciorile, spirala), silueta ajunge la fiecare al doilea cadru: omul nu se decupează
+  // strâns după ea, spune doar unde e el
   const playing = effect.state === 'vanishing' || effect.state === 'returning';
-  const crowing = playing && transitionSkin === 'crows' && view.face && !view.faceLost;   // atunci fața se caută de aproape, mai jos
+  const tracking = playing && SKINS[transitionSkin].needsFace && view.face && !view.faceLost;   // atunci fața se caută de aproape, mai jos
   // cât omul e ascuns, imaginea e doar fotografia, iar aici se așteaptă semnul de întoarcere: mâna într-un cadru,
   // fața și silueta în celălalt, altfel camera goală ar curge la 20 de cadre pe secundă
   const hiding = effect.state === 'absent';
   const handTurn = !playing && !(hiding && view.frames % 2 === 1);
-  const rest = crowing ? view.frames % 2 === 1 : hiding && handTurn;
+  const rest = tracking ? view.frames % 2 === 1 : hiding && handTurn;
   const doSeg = ((wantOutput || active) && !rest) || needRef || (!active && view.frames % SEG_EVERY_IDLE === 0) || !person.seen || view.taker.watching;
   let refSmall = null;       // copia mică a cadrului, dacă silueta s-a calculat pe el
   if (doSeg && segment(view, bitmap, ts)) {
@@ -692,7 +699,7 @@ function process(bitmap, wantOutput, split, frameTs, needRef) {
   // cum era (una ținută ridicată nu pornește nimic singură), ca efectul să curgă
   if (handTurn) lastHands = tasks.h.detectForVideo(bitmap, ts).landmarks || [];
   // cât cadrul pare gol, fața se caută la fiecare analiză: de ea atârnă fotografia de fundal
-  if (hiding ? !handTurn : !crowing && (frameCount % FACE_EVERY === 0 || !lastFace || playing || lastHands.length > 0 || person.area < 0.003)) {
+  if (hiding ? !handTurn : !tracking && (frameCount % FACE_EVERY === 0 || !lastFace || playing || lastHands.length > 0 || person.area < 0.003)) {
     const found = pickFace(tasks.f.detectForVideo(bitmap, ts));
     faceNow = !!found;
     if (found) {
@@ -708,7 +715,7 @@ function process(bitmap, wantOutput, split, frameTs, needRef) {
   const graceMs = Math.min(300, 2.5 * sampleGap);
   const g = gestures[config.skin].update({ t: now, aspect, hands: lastHands, face, graceMs });
   if (!g.pose) holdConsumed = false;
-  if (g.triggered) { holdConsumed = true; trigger(now, view); }
+  if (g.triggered) { holdConsumed = true; trigger(now, view, { side: freeEye(face, g.tip, aspect) }); }
 
   // nu se arată niciodată o imagine fără fotografie
   if (!photo && effect.state !== 'present') resetEffect();
@@ -739,7 +746,7 @@ function process(bitmap, wantOutput, split, frameTs, needRef) {
       ? { points: lastHands.flat(), zone: face ? foreheadZone(face, aspect, { ...GESTURE_DEFAULTS, ...SKINS[config.skin].gesture }) : null }
       : null;
     const fresh = view.flockAt !== transitionStart;
-    if (skin === 'crows' && transitioning) {
+    if (SKINS[skin].needsFace && transitioning) {
       // o față pierdută la mijlocul tranziției rămâne unde a fost văzută ultima oară
       if (fresh) view.faceLost = !face;
       if (fresh || (view.faceLost && face)) view.face = faceFrame(face, aspect, params.bbox);
@@ -752,13 +759,21 @@ function process(bitmap, wantOutput, split, frameTs, needRef) {
         lastFaceAt = now;
         view.face = fresh ? faceFrame(found, aspect, params.bbox) : steadyFace(view.face, faceFrame(found, aspect, params.bbox));
       }
+      params.face = view.face;
+    }
+    if (skin === 'kamui' && params.face && transitioning) {
+      // cum stă trupul față de ochi se ia de la primul cadru: dreptunghiul omului tremură, și ar tremura totul cu el
+      if (fresh) view.pull = pullOf(params.face, params.bbox, aspect, transitionSide);
+      params.pull = view.pull;
+      view.flockAt = transitionStart;
+    }
+    if (skin === 'crows' && params.face && transitioning) {
       const torso = torsoOf({ mask: view.maskNow, w: view.maskW, h: view.maskH, aspect, face: view.face });
       view.torso = fresh || torso === null || view.torso === null ? torso : view.torso + (torso - view.torso) * 0.5;
       if (fresh) view.pin = { face: view.face, torso: view.torso };
-      params.face = view.face;
       params.drift = driftOf(view.pin, { face: view.face, torso: view.torso });
     }
-    if (params.face && fresh) {
+    if (skin === 'crows' && params.face && fresh) {
       view.flockAt = transitionStart;
       const flock = makeFlock({ mask: view.maskNow, w: view.maskW, h: view.maskH, bbox: params.bbox, aspect, face: params.face });
       renderer.setFlock(flock, drawTear({ flock, bbox: params.bbox, aspect, face: params.face, back: tick.state === 'returning' }));

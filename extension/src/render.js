@@ -15,6 +15,7 @@
 
 import { BURST, PIECE, EYE, FLOATS, MOUTH, OUT_MS } from './crows.js';
 import { CROW_FRAG, CROW_VERT, STRIDE, buildCrow, pose } from './crow3d.js';
+import { FRAG_KAMUI, SMOOTH_MASK, eyeOf, pullOf } from './kamui.js';
 import { DEFAULT_SKIN, SKINS } from './skins.js';
 
 const FLOCK_LINES = 480;    // câte rânduri are desenul stolului, oricât de mare ar fi cadrul
@@ -101,25 +102,7 @@ float noise(vec2 p) {
              mix(cellHash(i + vec2(0.0, 1.0)), cellHash(i + vec2(1.0, 1.0)), f.x), f.y);
 }
 
-// Masca are doar 256 de puncte pe lățime. Întinsă liniar pe un cadru de 1920, marginea ei iese în
-// trepte; citită cu o curbă (B-spline cubic, din patru citiri liniare), iese rotunjită.
-float smoothMask(vec2 uv) {
-  vec2 size = vec2(textureSize(u_mask, 0));
-  vec2 p = uv * size - 0.5;
-  vec2 f = fract(p);
-  p -= f;
-  vec2 f2 = f * f, f3 = f2 * f;
-  vec2 w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0;
-  vec2 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
-  vec2 w3 = f3 / 6.0;
-  vec2 w2 = 1.0 - w0 - w1 - w3;
-  vec2 g0 = w0 + w1, g1 = w2 + w3;
-  vec2 a = (p - 0.5 + w1 / g0) / size;
-  vec2 b = (p + 1.5 + w3 / g1) / size;
-  return g0.y * (g0.x * texture(u_mask, a).r + g1.x * texture(u_mask, vec2(b.x, a.y)).r)
-       + g1.y * (g0.x * texture(u_mask, vec2(a.x, b.y)).r + g1.x * texture(u_mask, b).r);
-}
-
+${SMOOTH_MASK}
 // Hainele nu se taie, se întind: tot ce era în mijloc ajunge în jurul găurii, tot mai puțin deplasat spre
 // depărtare. Întoarce de unde vine locul v (față de mijlocul găurii); rho = 1 pe marginea ei.
 vec2 stretched(vec2 v, vec2 r, out float rho) {
@@ -524,8 +507,20 @@ export function createRenderer() {
   let flock = null;
   let birds = [];
 
+  // spirala lui Kamui, făcută când e ales skin-ul ei; `false` = nu s-a putut
+  let kamui = null;
+
   /** Pregătește ce-i trebuie unui skin, ca primul lui efect să nu se împiedice. */
   function prepare(skin) {
+    if (skin === 'kamui' && kamui === null) {
+      try {
+        kamui = program(gl, FRAG_KAMUI);
+      } catch (err) {
+        // fără spirală, omul doar dispare
+        kamui = false;
+        console.warn('[Hiraishin Meet] kamui unavailable:', err);
+      }
+    }
     if (skin !== 'crows' || flock !== null) return;
     try {
       const prog = program(gl, CROW_FRAG, CROW_VERT);
@@ -792,6 +787,31 @@ export function createRenderer() {
     gl.bindTexture(gl.TEXTURE_2D, tex);
   }
 
+  function drawKamui(fx) {
+    const { p, u } = kamui, aspect = width / height, f = fx.face;
+    const pull = fx.pull || pullOf(f, fx.bbox, aspect), eye = eyeOf(f, pull.side);
+    const fit = fx.plateFit || [1, 1], gain = fx.plateGain || [1, 1, 1];
+    gl.useProgram(p);
+    gl.uniform1f(u.u_toCanvas, 1);
+    gl.uniform1i(u.u_frame, 0);
+    gl.uniform1i(u.u_mask, 1);
+    gl.uniform1i(u.u_plate, 2);
+    gl.uniform1f(u.u_aspect, aspect);
+    gl.uniform2f(u.u_plateFit, fit[0], fit[1]);
+    gl.uniform3f(u.u_plateGain, gain[0], gain[1], gain[2]);
+    gl.uniform4f(u.u_face, f.x, f.y, f.down[0], f.down[1]);
+    gl.uniform1f(u.u_chin, f.mouth / f.d + 0.55);
+    gl.uniform1f(u.u_size, f.d);
+    gl.uniform2f(u.u_eye, eye[0], eye[1]);
+    gl.uniform1f(u.u_axis, pull.axis);
+    gl.uniform1f(u.u_half, pull.half);
+    gl.uniform1f(u.u_reach, pull.reach);
+    for (const key of ['clock', 'wind', 'wall']) gl.uniform1f(u[`u_${key}`], fx[key]);
+    gl.uniform1i(u.u_layer, fx.layer || 0);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    return canvas.transferToImageBitmap();
+  }
+
   /**
    * Desenează cadrul de ieșire și îl întoarce ca ImageBitmap.
    * @param {object} fx parametrii din timeline.js plus: center {x,y}, bbox [x0,y0,x1,y1],
@@ -801,15 +821,17 @@ export function createRenderer() {
    *   plateFit [sx,sy] (implicit [1,1]) și plateGain [r,g,b] (implicit [1,1,1]) pentru fotografie
    */
   function compose(fx) {
+    if (fx.warp > 0 && kamui === null) prepare('kamui');
     const flying = fx.flock > 0 && flock && birds.length ? arrange(fx) : [];
     const shade = flying.length && fx.layer !== 2 ? drawShadows(flying) : null;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, width, height);
-    gl.useProgram(composeProg.p);
     gl.bindVertexArray(vao);
     bind(0, frameTex);
     bind(1, maskTex);
     bind(2, photoTex);
+    if (fx.warp > 0 && fx.face && kamui) return drawKamui(fx);
+    gl.useProgram(composeProg.p);
     bind(4, tearTex);
     bind(5, shade || noShade);
     const u = composeProg.u;
