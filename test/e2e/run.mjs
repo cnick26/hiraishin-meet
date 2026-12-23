@@ -291,7 +291,7 @@ async function main() {
     // care îl pornește cu apelul deschis: trebuie să prindă fără reîncărcarea paginii
     await storageSet({ enabled: true, otherSites: false, debug: false, skin });
     const manifest = await control.evaluate(() => chrome.runtime.getManifest());
-    check('extensia s-a încărcat', manifest.name === 'Hiraishin Meet', `„${manifest.name}” ${manifest.version}`);
+    check('extensia s-a încărcat', manifest.name === 'Vanish no Jutsu', `„${manifest.name}” ${manifest.version}`);
     control.on('console', (m) => { if (m.type() === 'error') consoleIssues.push(`[fereastra extensiei] ${m.text()}`); });
     control.on('pageerror', (e) => consoleIssues.push(`[fereastra extensiei] ${e.message}`));
 
@@ -790,7 +790,7 @@ async function main() {
     result.consoleIssues = consoleIssues;
     result.consoleWarnings = consoleWarnings;
     result.foreignRequests = foreignRequests;
-    const ownIssues = isLocal ? consoleIssues : consoleIssues.filter((m) => /Hiraishin Meet|chrome-extension:/.test(m));
+    const ownIssues = isLocal ? consoleIssues : consoleIssues.filter((m) => /Vanish no Jutsu|chrome-extension:/.test(m));
     check(isLocal ? 'fără erori în consolă' : 'fără erori în consolă venite de la extensie',
       ownIssues.length === 0,
       ownIssues.length ? ownIssues.slice(0, 5).join(' | ') : `0 erori${isLocal ? '' : ` ale extensiei, ${consoleIssues.length} ale paginii`}, ${consoleWarnings.length} avertismente`);

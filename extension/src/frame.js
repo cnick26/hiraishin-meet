@@ -118,6 +118,15 @@ function closeTasks(t) {
   for (const task of [t.h, t.s, t.f]) { try { task && task.close(); } catch {} }
 }
 
+// Chrome strânge la „Errors”, în pagina extensiei, tot ce se scrie în consolă ca avertisment sau eroare. Modelele scriu acolo
+// la fiecare pornire rândurile de mai jos, care nu sunt probleme: doar ele se opresc, restul trec. Trebuie pus înainte de
+// încărcarea modelelor, care își iau consola de la început.
+const HARMLESS = /OpenGL error checking is disabled|Created TensorFlow Lite XNNPACK delegate|Feedback manager requires a model with a single signature|NORM_RECT without IMAGE_DIMENSIONS/;
+for (const level of ['warn', 'error']) {
+  const write = console[level].bind(console);
+  console[level] = (...args) => { if (!(typeof args[0] === 'string' && HARMLESS.test(args[0]))) write(...args); };
+}
+
 async function createTasks(delegate) {
   const fileset = {
     wasmLoaderPath: url('vendor/tasks-vision/wasm/vision_wasm_internal.js'),
@@ -575,7 +584,7 @@ function rehearse() {
     }
     closeFace(new OffscreenCanvas(320, 180), face);
   } catch (err) {
-    console.warn('[Hiraishin Meet] rehearsal failed:', err);
+    console.warn('[Vanish no Jutsu] rehearsal failed:', err);
   }
 }
 
@@ -931,7 +940,7 @@ function onMessage(event) {
   } catch (err) {
     lastError = err;
     errorsInRow++;
-    if (errorsInRow === 1) console.warn('[Hiraishin Meet] skipped frame:', err);
+    if (errorsInRow === 1) console.warn('[Vanish no Jutsu] skipped frame:', err);
   } finally {
     try { bitmap && bitmap.close(); } catch {}
   }
@@ -944,6 +953,6 @@ function onMessage(event) {
 }
 
 init().catch((err) => {
-  if (!orphaned()) console.warn('[Hiraishin Meet] failed to start:', err);
+  if (!orphaned()) console.warn('[Vanish no Jutsu] failed to start:', err);
   giveUp(err);
 });

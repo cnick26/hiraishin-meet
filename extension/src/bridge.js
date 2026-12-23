@@ -125,7 +125,7 @@
     noteBox.setAttribute('aria-live', 'polite');
     const title = document.createElement('div');
     title.className = 'title';
-    title.textContent = 'Hiraishin Meet';
+    title.textContent = 'Vanish no Jutsu';
     noteText = document.createElement('div');
     noteBox.append(title, noteText);
     root.append(noteBox);

@@ -518,7 +518,7 @@ export function createRenderer() {
       } catch (err) {
         // fără spirală, omul doar dispare
         kamui = false;
-        console.warn('[Hiraishin Meet] kamui unavailable:', err);
+        console.warn('[Vanish no Jutsu] kamui unavailable:', err);
       }
     }
     if (skin !== 'crows' || flock !== null) return;
@@ -543,7 +543,7 @@ export function createRenderer() {
       // fără stol, silueta tot se rupe și dispare
       gl.bindVertexArray(vao);
       flock = false;
-      console.warn('[Hiraishin Meet] crows unavailable:', err);
+      console.warn('[Vanish no Jutsu] crows unavailable:', err);
     }
   }
 

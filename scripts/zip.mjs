@@ -1,4 +1,4 @@
-// Face dist/dispari-din-cadru-<versiunea>.zip din extension/, fără programul `zip`.
+// Face dist/vanish-no-jutsu-<versiunea>.zip din extension/, fără programul `zip`.
 // Aceeași intrare dă aceeași arhivă: fișiere sortate, dată fixă în antete.
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
@@ -7,7 +7,7 @@ import zlib from 'node:zlib';
 const ROOT = join(import.meta.dirname, '..');
 const EXT = join(ROOT, 'extension');
 const DIST = join(ROOT, 'dist');
-const TOP = 'hiraishin-meet';
+const TOP = 'vanish-no-jutsu';
 
 // 1 ian 2026, 00:00:00 în format DOS
 const DOS_DATE = ((2026 - 1980) << 9) | (1 << 5) | 1;

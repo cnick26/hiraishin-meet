@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="extension/icons/icon-128.png" width="76" height="76" alt="Hiraishin Meet icon">
+  <img src="extension/icons/icon-128.png" width="76" height="76" alt="Vanish no Jutsu icon">
 </p>
 
-<h1 align="center">Hiraishin Meet</h1>
+<h1 align="center">Vanish no Jutsu</h1>
 
 <p align="center">
   <strong>Make a hand sign and vanish from your webcam during a video call: in a golden flash, by bursting into a flock of crows, or sucked into your own eye.</strong><br>
@@ -26,7 +26,7 @@ It is a visual effect, not a privacy tool: your microphone stays on, and you sho
 ## How it works
 
 1. **Join a Google Meet call** as usual. The extension intercepts your webcam stream locally inside Chrome.
-2. **Step out of frame for 2 seconds.** Once the room is empty and still, Hiraishin Meet captures a clean background frame in tab memory.
+2. **Step out of frame for 2 seconds.** Once the room is empty and still, Vanish no Jutsu captures a clean background frame in tab memory.
 3. **Hold the hand sign of your skin for ~0.5s** (with the default one: index + middle fingers, together, at your forehead). You vanish, leaving everyone else looking at your empty chair.
 4. **Do the same sign to teleport back in** (or use the popup button / `Ctrl+Shift+9`).
 
@@ -44,6 +44,11 @@ The crows skin is slightly creepy on purpose, and draws more than the flash, so 
 
 Built for **Google Meet** (including compatibility with Meet's background blur and virtual backgrounds). Experimental support for **Zoom** and **Microsoft Teams** in the browser can be toggled under *Advanced*.
 
+### What's new in 0.2.1
+
+- **New name:** Hiraishin Meet is now **Vanish no Jutsu**. Hiraishin is only the flash; there are three skins now.
+- **Quieter:** harmless startup messages from the hand and face models no longer show up under *Errors* in `chrome://extensions`.
+
 ### What's new in 0.2.0
 
 - **Two new skins, Itachi crows and Obito Kamui**, each with its own hand sign, and a skin picker in the popup.
@@ -56,16 +61,16 @@ Built for **Google Meet** (including compatibility with Meet's background blur a
 
 ### Option A: Download Release Zip
 
-1. Download the latest `hiraishin-meet` zip from the [Releases](../../releases) page and unzip it.
+1. Download the latest `vanish-no-jutsu` zip from the [Releases](../../releases) page and unzip it.
 2. Open `chrome://extensions` in Google Chrome.
 3. Enable **Developer mode** (top right).
-4. Click **Load unpacked** and select the unzipped `hiraishin-meet` folder.
+4. Click **Load unpacked** and select the unzipped `vanish-no-jutsu` folder.
 5. Reload your Google Meet tab (`F5`).
 
 ### Option B: From source
 Without git: press the green **Code** button on this page, choose **Download ZIP** and unzip it. With git:
 ```bash
-git clone https://github.com/cnick26/hiraishin-meet.git
+git clone https://github.com/cnick26/vanish-no-jutsu.git
 ```
 Then open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, select the `extension/` directory inside it, and reload your Google Meet tab. Models and MediaPipe WASM are already bundled.
 
@@ -104,7 +109,7 @@ npm install               # test tooling only (the extension itself needs no bui
 npm run build             # verify extension files & model SHA-256 checksums
 npm test                  # unit tests (gesture, states, timeline, photo, crop)
 npm run test:e2e          # end-to-end test in Chromium / Chrome (--chrome)
-npm run zip               # build dist/hiraishin-meet-0.2.0.zip
+npm run zip               # build dist/vanish-no-jutsu-0.2.1.zip
 ```
 
 ---
